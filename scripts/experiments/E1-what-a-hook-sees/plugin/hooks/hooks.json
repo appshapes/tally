@@ -1,0 +1,12 @@
+{
+  "description": "Experiment E1: every hook runs the same logger.",
+  "hooks": {
+    "SessionStart":     [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/log-hook", "args": [], "timeout": 10}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/log-hook", "args": [], "timeout": 10}]}],
+    "Stop":             [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/log-hook", "args": [], "timeout": 10}]}],
+    "StopFailure":      [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/log-hook", "args": [], "timeout": 10}]}],
+    "PostToolUse":      [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/log-hook", "args": [], "timeout": 10}]}],
+    "SubagentStop":     [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/log-hook", "args": [], "timeout": 10}]}],
+    "SessionEnd":       [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/log-hook", "args": [], "timeout": 10}]}]
+  }
+}

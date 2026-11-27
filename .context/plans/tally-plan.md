@@ -14,8 +14,9 @@ them is [ADR 0001](../../docs/decisions/0001-keep-time-and-tokens-per-work-item-
 3. Where this plan is silent, unclear or wrong, stop and ask. Do not design around it. Write to the owner's
    session `reviewer-session-usage-rjae` with `brigade send`, or ask the owner, and wait.
 4. Build only what the step names. No option, flag, file or command that this plan does not name.
-5. A fact in section 3 is marked **seen** (measured on 2026-11-27, Claude Code 2.1.332), **documented**
-   (Claude Code's documentation, read that day) or **not known**. Step 0 turns each "not known" into "seen".
+5. A fact in section 3 is marked **seen** (measured on 2026-11-27, Claude Code 2.1.332; most of them in
+   [experiment E1](../../docs/experiments/E1-what-a-hook-sees.md)), **documented** (Claude Code's
+   documentation, read that day) or **not known**.
 
 ## 2. What Tally does
 
@@ -42,11 +43,17 @@ A turn of four minutes that used 1,000,000 tokens, in a session that is on 346 a
 | The transcript "is written asynchronously and may lag the in-memory conversation". | documented |
 | A subagent's calls are not in the transcript. They are in `agent-<id>.jsonl` files, in the folder `<transcript path without .jsonl>/subagents/`. | seen: 15 such files with 228 model calls beside six transcripts with 1,714, and no sidechain record inside a transcript |
 | A hook command's `timeout` is in seconds. A SessionEnd hook has 1.5 seconds unless its `timeout` raises it. | documented |
-| `"async": true` runs a command hook in the background. Whether `Stop` allows it is not known. | documented, in part |
+| At `Stop` the turn's last model call is in the transcript: 21 of 21 turns, and the file did not grow in the second after. | seen (E1) |
+| `SubagentStop` names the subagent's file in `agent_transcript_path`, and the file is complete then. | seen (E1) |
+| The input of `Stop` has `background_tasks`: a list of tasks, each with a `type` (`subagent` or `shell`) and a `status` (`running`). A turn's `Stop` can come while a subagent still works; its calls are written after that `Stop`. | seen (E1) |
+| When a background task ends, Claude Code starts a turn by itself: a `UserPromptSubmit` the user did not type, then a `Stop`. | seen (E1) |
+| `"async": true` is accepted on `Stop` and the turn does not wait, but a hook that outlives a headless session is cut off. | seen (E1) |
 | A plugin's hooks get `CLAUDE_PLUGIN_ROOT` and each option as `CLAUDE_PLUGIN_OPTION_<KEY>`. | documented |
-| A plugin's `bin/` is on the Bash tool's PATH while the plugin is enabled. | documented |
-| A command the model runs sees `CLAUDE_CODE_SESSION_ID`, which holds the session's id, and `CLAUDE_PID`. | seen; not documented |
-| Whether `Stop` runs when the user interrupts a turn. `StopFailure` exists for a turn that ends on an API error. | not known |
+| A plugin's `bin/` is on the Bash tool's PATH while the plugin is enabled. It is not on a hook's PATH. | documented; seen (E1) |
+| `CLAUDE_CODE_SESSION_ID` holds the session's id, in a hook and in a command the model runs, and equals the input's `session_id`. | seen (E1); not documented |
+| A resume (`--resume <id>`) keeps the session id and appends to the same transcript. `SessionStart` says `source` `resume`. | seen (E1) |
+| A headless session that gets SIGINT in a turn fires no `Stop`, then `SessionEnd`. | seen (E1) |
+| What the Esc key in a terminal session fires, and what `/clear` does to the session id. | not known |
 | No hook input and no variable carries tokens or cost. | documented |
 
 ### What a transcript holds
@@ -93,7 +100,7 @@ a command can run at once. No symlink is followed and no file over 1 MiB is read
   "session_id": "…",
   "files": { "<path>": { "offset": 0, "last_ids": ["msg_…"] } },
   "on": [ { "number": 346, "id": "<the work item's id, or empty>" } ],
-  "turn": { "started_at": "2026-11-27T12:00:00Z" },
+  "turn": { "started_at": "2026-11-27T12:00:00Z", "waiting": false },
   "sums": {
     "346": { "seconds": 120, "models": { "claude-fable-5-2": { "calls": 3, "input": 10, "output": 200,
              "cache_read": 4000, "cache_write_5m": 0, "cache_write_1h": 50, "fast_calls": 0 } } },
@@ -107,15 +114,20 @@ removed for its age.
 
 ### The hooks
 
-The plugin's `hooks/hooks.json` names four, in the exec form (`command` and `args`), each with a `timeout` of
-10 seconds. Each runs `tally hook <event>` and reads the hook's JSON from stdin.
+The plugin's `hooks/hooks.json` names five, in the exec form (`command` and `args`), each with a `timeout` of
+10 seconds and none of them `async`. Each runs `tally hook <event>` and reads the hook's JSON from stdin. The
+session's id is the input's `session_id`. A hook never calls `brigade`.
 
 | Hook | What `tally hook` does |
 | --- | --- |
 | `SessionStart` | Creates the session's file if there is none. For a file it creates, each offset is the file's size now: what was spent before Tally's first reading is no work item's. |
-| `UserPromptSubmit` | If a turn is open (no `Stop` came), closes it first. Then sets `turn.started_at` to now. |
-| `Stop` | Closes the turn. |
-| `SessionEnd` | Closes an open turn. |
+| `UserPromptSubmit` | Reads. Then: with no turn open, opens one (`started_at` is now, `waiting` false). With a turn open and `waiting` true, leaves it open: the session never stopped working. With a turn open and `waiting` false (no `Stop` came: an interrupt), closes it at the time of the last record read, and opens a new one. |
+| `Stop` | Reads. Then: if the input's `background_tasks` has a task whose `type` is `subagent` and whose `status` is `running`, sets `waiting` true and leaves the turn open. Otherwise closes the turn at now. |
+| `SubagentStop` | Reads. |
+| `SessionEnd` | Reads. Then closes an open turn at now. |
+
+A running task of `type` `shell` does not keep a turn open: a server left running in the background is not
+work. When such a task ends, Claude Code starts a turn by itself, and that turn counts like any other.
 
 Any hook that finds no file for its session creates it as `SessionStart` does. A subagent file that appears
 later has no saved offset and is read from 0.
@@ -123,25 +135,31 @@ later has no saved offset and is read from 0.
 A hook prints nothing on stdout and always exits 0. On any error it writes one line to stderr and changes
 nothing, so the next event counts what this one could not.
 
-After `/clear` Claude Code gives the session a new id. How `on` follows the session across a `/clear` or a
-resume is decided after step 0, item 7. Until then a new session id starts with nothing on.
+A resume keeps the session id, so the session's file and its `on` are the same after it. What `/clear` does
+to the session id is not known yet. How `on` follows the session across a `/clear` is decided in step 3, when
+the live session has shown it. Until then a new session id starts with nothing on.
 
-### Closing a turn
+### Reading, and closing a turn
 
-Under the session's lock, in this order:
+Every hook but `SessionStart` takes the session's lock, reads, then opens or closes a turn as its row above
+says, then writes the file once.
 
-1. **Time.** `seconds` is now minus `turn.started_at`, in whole seconds. For a turn with no `Stop`, it is the
-   `timestamp` of the last record read in step 2 minus `turn.started_at`. With no `turn.started_at` it is 0.
-2. **Tokens.** For the transcript and for each `agent-*.jsonl` file in its `subagents` folder: read from the
-   file's saved offset to its end, whole lines only (a last line with no newline is left for the next time).
-   A file that is shorter than its offset is read from 0. A line over 64 MiB is skipped. For each record with
+**Reading** is the tokens. It happens at every hook, whether a turn is open or not, because a subagent's
+calls can arrive after its parent's `Stop`.
+
+1. For the transcript and for each `agent-*.jsonl` file in its `subagents` folder: read from the file's saved
+   offset to its end, whole lines only (a last line with no newline is left for the next time). A file that
+   is shorter than its offset is read from 0. A line over 64 MiB is skipped. For each record with
    `"type": "assistant"`, a `message.id`, a `message.usage` and a model that is not `<synthetic>`: if the id is
    among the file's `last_ids`, skip it; else count it once and remember the id (keep the newest 64 ids for
    each file). A count that is missing or negative makes the record skipped.
-3. **Add.** Add the seconds and the counts to each work item in `on`, in equal shares. A share is the whole
-   number division; the remainder goes to the first work item in `on`, so that the shares add up to the
-   total. With nothing in `on`, add all of it to `""`.
-4. Save the new offsets, clear `turn`, write the file.
+2. Add the counts to each work item in `on`, in equal shares. A share is the whole number division; the
+   remainder goes to the first work item in `on`, so that the shares add up to the total. With nothing in
+   `on`, add all of it to `""`.
+3. Save the new offsets.
+
+**Closing a turn** is the time. `seconds` is the closing time minus `turn.started_at`, in whole seconds, and
+never less than 0. Add it to each work item in `on` by the same rule of shares, then clear `turn`.
 
 ### The commands
 
@@ -170,29 +188,14 @@ what was counted. Brigade's skills are not changed.
 
 ### Step 0. Prove first
 
-**Do.** Make a throwaway plugin under `.ignored/` with one script as each of the four hooks, which appends the
-hook's stdin and the time to a file. Start Claude Code with it (`claude --plugin-dir`) and run each case
-below. Write what you saw to `docs/experiments/E1-what-a-hook-sees.md`: the Claude Code version, the date, the
-case, the exact output. Record no prompt text and no file content, only field names, sizes and times.
+**Done on 2026-11-27**, by the owner's session `reviewer-session-usage-rjae`:
+[experiment E1](../../docs/experiments/E1-what-a-hook-sees.md), with its driver and its throwaway plugin in
+`scripts/experiments/E1-what-a-hook-sees/`. Its findings are in sections 3 and 4 above. Two of them changed
+the design: tokens are read at every hook, and a `Stop` with a running subagent leaves the turn open.
 
-1. The four hooks fire, and each input has `session_id` and `transcript_path`.
-2. Interrupt a turn with Esc. Does `Stop` fire? What fires instead, if anything?
-3. At `Stop`, is the turn's last `assistant` record already in the transcript? Twenty turns: for each, the
-   file's size at the hook and one second later.
-4. Run a turn that uses a subagent. When does `agent-<id>.jsonl` appear, and is it complete at the parent's
-   `Stop`?
-5. Does a hook see `CLAUDE_CODE_SESSION_ID`? Does a command the model runs, and is its value the hook's
-   `session_id`?
-6. Add `"async": true` to the `Stop` hook. Is it accepted, and does the turn end without waiting?
-7. `/clear`, and a resume: which hooks fire, with which `session_id` and which `source`, and what does
-   `CLAUDE_CODE_SESSION_ID` hold in a command the model runs afterwards?
-8. How long does reading 100 MB of transcript from offset 0 take with a Go program that decodes each line?
-
-**Done when.** Each of the eight has an answer in the report, and the report is pushed.
-
-**Stop and ask if** an answer contradicts section 4. Examples: `Stop` does not fire on an interrupt and nothing
-else does; the transcript lags by more than a second; a subagent's file is written after the parent's `Stop`.
-Say what you found and wait for the design to be changed.
+Two points stay open because they need a person at a terminal: what the Esc key fires, and what `/clear` does
+to the session id. Neither holds step 1 or step 2. Measure both in step 3, in the live session, and add them
+to the report.
 
 ### Step 1. The reader
 
@@ -229,14 +232,21 @@ without the hooks.
 - 240 seconds and 1,000,001 input tokens over two work items give 120 seconds each, and 500,001 and 500,000
   tokens.
 - With nothing on, a turn's counts go to `""`.
+- Counts that are read with no turn open are added all the same.
+- A `Stop` with a running task of `type` `subagent` leaves the turn open; the next `Stop` with none closes it,
+  and the seconds run from the first prompt to that second `Stop`.
+- A `Stop` with a running task of `type` `shell` alone closes the turn.
+- A prompt that arrives with a turn open and `waiting` false closes that turn at the time of the last record
+  read, and opens a new one.
 - The session file has mode 0600 and its directory 0700; a symlink in its place is refused.
 - Two writers at once lose nothing. Run the test with `-race`.
 - `tally` outside a session prints `tally: not inside a session` and exits 2.
 
 ### Step 3. The hooks and the plugin
 
-**Do.** `tally hook <event>`, `plugin/.claude-plugin/plugin.json`, `plugin/hooks/hooks.json`, and
-`make plugin-dev`, which builds `plugin/bin/tally` and starts Claude Code with `--plugin-dir plugin`.
+**Do.** `tally hook <event>` for the five hooks, `plugin/.claude-plugin/plugin.json`,
+`plugin/hooks/hooks.json`, and `make plugin-dev`, which builds `plugin/bin/tally` and starts Claude Code with
+`--plugin-dir plugin`.
 
 **Done when**, in a live session, with the outputs in the work item's comment:
 
@@ -244,7 +254,10 @@ without the hooks.
 - A turn that uses a subagent adds the subagent's calls. Check the sum against a count made by hand from the
   files.
 - With 346 and 349 on, a turn adds to both; after `off 346`, the next turn adds to 349 alone.
-- An interrupted turn is counted at the next prompt.
+- A turn that starts a subagent which runs for about fifteen seconds after its parent's `Stop`: the time
+  added covers the subagent's run, and its calls are counted.
+- An interrupted turn is counted at the next prompt. Say in the report which hooks the Esc key fired.
+- After `/clear`: say in the report which session id the hooks and `CLAUDE_CODE_SESSION_ID` then carry.
 - A hook given broken JSON on stdin exits 0, prints nothing on stdout, and the next turn is counted in full.
 - With the plugin not installed, a session runs no code of Tally and writes no file: show that
   `$HOME/.local/state/tally/` does not change.

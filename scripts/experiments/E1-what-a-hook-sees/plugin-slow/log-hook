@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Experiment E1: append one JSON line about a hook call to $TALLY_E1_LOG.
+
+It records field names, ids, sizes, counts and times. It never records a prompt, a reply or a file's content.
+It prints nothing and always exits 0.
+"""
+import glob
+import json
+import os
+import shutil
+import sys
+import time
+
+
+def stats(path):
+    """Sizes and counts of one JSONL file: never its content."""
+    out = {"exists": os.path.isfile(path)}
+    if not out["exists"]:
+        return out
+    ids, records, last_type, last_ts = set(), 0, None, None
+    with open(path, "rb") as f:
+        data = f.read()
+    out["size"] = len(data)
+    out["ends_with_newline"] = data.endswith(b"\n")
+    for line in data.split(b"\n"):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        last_type, last_ts = rec.get("type"), rec.get("timestamp")
+        msg = rec.get("message") or {}
+        if rec.get("type") == "assistant" and msg.get("usage") and msg.get("id"):
+            records += 1
+            ids.add(msg["id"])
+    out.update(assistant_usage_records=records, model_calls=len(ids), last_record_type=last_type, last_record_at=last_ts)
+    return out
+
+
+def snapshot(transcript):
+    snap = {"transcript": stats(transcript) if transcript else {"exists": False}, "subagents": []}
+    if transcript:
+        folder = os.path.join(transcript[: -len(".jsonl")], "subagents")
+        for p in sorted(glob.glob(os.path.join(folder, "agent-*.jsonl"))):
+            s = stats(p)
+            s["name"] = os.path.basename(p)
+            snap["subagents"].append(s)
+    return snap
+
+
+def main():
+    started = time.time()
+    try:
+        doc = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        doc = {}
+    event = doc.get("hook_event_name")
+    sid = doc.get("session_id")
+    entry = {
+        "t": started,
+        "event": event,
+        "keys": sorted(doc.keys()),
+        "session_id": sid,
+        "transcript_name": os.path.basename(doc.get("transcript_path") or ""),
+        "facts": {k: doc.get(k) for k in ("source", "reason", "stop_hook_active", "agent_id", "agent_type", "permission_mode") if k in doc},
+        "env": {
+            "CLAUDE_CODE_SESSION_ID": os.environ.get("CLAUDE_CODE_SESSION_ID") is not None,
+            "CLAUDE_CODE_SESSION_ID_is_session_id": os.environ.get("CLAUDE_CODE_SESSION_ID") == sid,
+            "CLAUDE_PID": os.environ.get("CLAUDE_PID") is not None,
+            "CLAUDE_PLUGIN_ROOT": os.environ.get("CLAUDE_PLUGIN_ROOT") is not None,
+            "CLAUDE_PLUGIN_DATA": os.environ.get("CLAUDE_PLUGIN_DATA") is not None,
+            "CLAUDE_PROJECT_DIR": os.environ.get("CLAUDE_PROJECT_DIR") is not None,
+            "brigade_on_path": shutil.which("brigade") is not None,
+        },
+        "now": snapshot(doc.get("transcript_path")),
+    }
+    # Counts and yes-or-no facts about members whose content is never recorded.
+    details = {}
+    for key in ("background_tasks", "session_crons"):
+        if isinstance(doc.get(key), (list, dict)):
+            details[key + "_count"] = len(doc[key])
+    tasks = doc.get("background_tasks")
+    if isinstance(tasks, dict):
+        tasks = list(tasks.values())
+    if isinstance(tasks, list):
+        # The shape of a task: its member names, and the short words that say what kind it is. No command, no text.
+        details["background_tasks_shape"] = [
+            {"keys": sorted(t.keys()), **{k: t[k] for k in ("type", "kind", "status", "state") if isinstance(t.get(k), str) and len(t[k]) < 40}}
+            for t in tasks if isinstance(t, dict)
+        ]
+    if isinstance(doc.get("prompt"), str):
+        details["prompt_chars"] = len(doc["prompt"])
+        details["prompt_starts_with_a_tag"] = doc["prompt"].lstrip().startswith("<")
+    if doc.get("agent_transcript_path"):
+        details["agent_transcript_name"] = os.path.basename(doc["agent_transcript_path"])
+        details["agent_transcript_exists"] = os.path.isfile(doc["agent_transcript_path"])
+    if event == "PostToolUse":
+        details["tool_name"] = doc.get("tool_name")
+        resp = doc.get("tool_response")
+        text = resp.get("stdout") if isinstance(resp, dict) else resp if isinstance(resp, str) else None
+        if isinstance(text, str):
+            details["tool_stdout_chars"] = len(text.strip())
+            details["tool_stdout_is_session_id"] = text.strip() == sid
+    entry["details"] = details
+    entry["path_has_a_plugins_entry"] = any("/plugins/" in x for x in os.environ.get("PATH", "").split(os.pathsep))
+    delay = float(os.environ.get("TALLY_E1_SLEEP", "0") or 0)
+    if delay:
+        time.sleep(delay)
+    if event in ("Stop", "SubagentStop", "StopFailure", "SessionEnd"):
+        time.sleep(1.0)
+        entry["after_1s"] = snapshot(doc.get("transcript_path"))
+    entry["took_s"] = round(time.time() - started, 3)
+    log = os.environ.get("TALLY_E1_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+try:
+    main()
+except Exception as err:  # the experiment must never fail a turn
+    print("tally-e1: " + type(err).__name__, file=sys.stderr)
+sys.exit(0)

@@ -33,3 +33,7 @@ cover.out
 
 # playwright-cli page snapshots (they capture whole pages)
 .playwright-cli/
+
+# Python: the experiment scripts leave bytecode behind
+__pycache__/
+*.py[cod]

@@ -1,0 +1,5 @@
+{
+  "name": "tally-e1-async",
+  "version": "0.0.1",
+  "description": "Experiment E1 of appshapes/tally: logs what each hook is handed. Field names, sizes and times only; never a prompt or a file's content."
+}

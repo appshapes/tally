@@ -1,0 +1,6 @@
+{
+  "description": "Experiment E1: a Stop hook that takes three seconds, run in the foreground.",
+  "hooks": {
+    "Stop": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/log-hook", "args": [], "timeout": 10}]}]
+  }
+}
