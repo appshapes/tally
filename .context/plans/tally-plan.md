@@ -118,7 +118,7 @@ a command can run at once. No symlink is followed and no session file over 8 MiB
   "transcript_path": "<the path a hook was handed>",
   "files": { "<path>": { "offset": 0, "last_ids": ["msg_…"] } },
   "on": [ { "number": 346, "id": "<the work item's id, or empty>" } ],
-  "turn": { "started_at": "2026-11-27T12:00:00Z", "waiting": false },
+  "turn": { "started_at": "2026-11-27T12:00:00Z" },
   "last_record_at": "2026-11-27T12:03:10Z",
   "sums": {
     "346": { "seconds": 120, "models": { "claude-fable-5-2": { "calls": 3, "input": 10, "output": 200,
@@ -141,14 +141,21 @@ session's id is the input's `session_id`. A hook never calls `brigade`.
 
 | Hook | What `tally hook` does |
 | --- | --- |
-| `SessionStart` | Creates the session's file if there is none. For a file it creates, each offset is the file's size now: what was spent before Tally's first reading is no work item's. |
-| `UserPromptSubmit` | Reads. Then: with no turn open, opens one (`started_at` is now, `waiting` false). With a turn open and `waiting` true, leaves it open: the session never stopped working. With a turn open and `waiting` false (no `Stop` came: an interrupt), closes it at `last_record_at` as it is after this reading, and opens a new one. |
-| `Stop` | Reads. Then: if the input's `background_tasks` has a task whose `type` is `subagent` and whose `status` is `running`, sets `waiting` true and leaves the turn open. Otherwise closes the turn at now. |
+| `SessionStart` | Creates the session's file if there is none. For a file it creates, each offset is the file's size now: what was spent before Tally's first reading is no work item's. For a file that is there and has a reading: reads, then closes an open turn at `last_record_at`. Such a turn was left by a process that ended with no `SessionEnd`, and it is never closed at now. |
+| `UserPromptSubmit` | Reads. Then closes an open turn at `last_record_at` as it is after this reading, and opens a new one at now. A turn is open at a prompt when no `Stop` closed it: the user interrupted it, or a subagent still worked at its `Stop`. |
+| `Stop` | Reads. Then: if the input's `background_tasks` has a task whose `type` is `subagent` and whose `status` is `running`, leaves the turn open. Otherwise closes the turn at now. |
 | `SubagentStop` | Reads. |
 | `SessionEnd` | Reads. Then closes an open turn at now. |
 
 A running task of `type` `shell` does not keep a turn open: a server left running in the background is not
 work. When such a task ends, Claude Code starts a turn by itself, and that turn counts like any other.
+
+**An open turn is closed at now only by a `Stop` or a `SessionEnd`.** A prompt and a session's start close it
+at `last_record_at`, the newest record that was read, because nothing else says how long the session went on
+working. So a turn that waits for a subagent counts up to the subagent's last record, and a session that was
+killed, or left alone after an interrupt, never has the hours until someone came back added to it. (The rule
+of 2026-11-27 before this one kept such a turn open over the next prompt with a `waiting` mark; a session
+killed while it waited, and resumed a day later, would have counted the day. The review of step 2 found it.)
 
 Any hook that finds no file for its session creates it as `SessionStart` does. A subagent file that appears
 later has no saved offset and is read from 0.
@@ -224,7 +231,7 @@ section, this one holds.
 2. **A hook saves the input's `transcript_path` in the session file.** `on` and `off` need it.
 3. **`on` and `off` settle before they change the set.** With a `transcript_path` and no `unread` mark, the
    command first reads, adds the tokens to the old set, and, when a turn is open, adds the turn's seconds so
-   far to the old set and sets `started_at` to now, leaving `waiting` as it is. Then it changes `on`. So a
+   far to the old set and sets `started_at` to now. Then it changes `on`. So a
    session that goes from 346 to 349 in the third minute of a turn gives three minutes to 346.
 4. **`tally on` and `brigade`.** The child gets `HOME`, `PATH`, `CLAUDE_PID` and `CLAUDE_CONFIG_DIR`, and ten
    seconds. `ok`: the id is kept. `not_found`: exit 2, and no number of that command is added. Any other
@@ -262,6 +269,20 @@ section, this one holds.
 12. **`make build`** writes `bin/tally`, and `make check` runs `go test -race ./...`.
 13. **The turn rules are functions of `internal/state`**, given the time and the reading. `tally hook` and the
     shape of a hook's input are step 3.
+
+Settled at the review of step 2, for the first commit of step 3:
+
+14. **The baseline needs the listing.** When the `subagents` folder cannot be listed, the `unread` mark stays,
+    nothing is counted, and the next hook tries again. Otherwise the files of that folder would be read from 0
+    later.
+15. **A session file with a negative number** in its sums or its seconds is no session file of this version:
+    an error, never written over.
+16. **No command that goes from one work item to another.** The skill of step 4 says: `tally on <the new one>`
+    first, then `tally off <the old one>`. The moment between the two is then shared by both, and is on none
+    the other way round.
+17. **A path that is no valid UTF-8.** A subagent file with such a name is left out and named, as one that
+    cannot be read. A transcript with such a path is an error of the reading. Nothing that cannot be written
+    back is ever put in the session file.
 
 ### The commands
 
@@ -342,11 +363,12 @@ without the hooks.
   tokens.
 - With nothing on, a turn's counts go to `""`.
 - Counts that are read with no turn open are added all the same.
-- A `Stop` with a running task of `type` `subagent` leaves the turn open; the next `Stop` with none closes it,
-  and the seconds run from the first prompt to that second `Stop`.
+- A `Stop` with a running task of `type` `subagent` leaves the turn open. The prompt that follows closes it
+  at `last_record_at` and opens a new one, and the next `Stop` with none running closes that one at now.
 - A `Stop` with a running task of `type` `shell` alone closes the turn.
-- A prompt that arrives with a turn open and `waiting` false closes that turn at the time of the last record
-  read, and opens a new one.
+- A prompt that arrives with a turn open closes that turn at `last_record_at`, never at now, and opens a new
+  one. With `last_record_at` before the turn's start, the turn adds 0 seconds.
+- A session's start with a turn open closes it at `last_record_at`: a turn left open a day ago adds no day.
 - The session file has mode 0600 and its directory 0700; a symlink in its place is refused.
 - Two writers at once lose nothing. Run the test with `-race`.
 - `tally` outside a session prints `tally: not inside a session` and exits 2.
