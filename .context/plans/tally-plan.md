@@ -109,12 +109,13 @@ the readers and tests of Brigade's removed build carry over (section 6). macOS a
 `$HOME/.local/state/tally/`, mode 0700. One file for each session, `sessions/<key>.json`, mode 0600, where the
 key is the first 32 hex digits of the SHA-256 of the session id. A file is written whole and atomically (a
 temporary file in the same directory, then a rename), under a lock file for that session, because a hook and
-a command can run at once. No symlink is followed and no file over 1 MiB is read.
+a command can run at once. No symlink is followed and no session file over 8 MiB is read.
 
 ```json
 {
   "v": 1,
   "session_id": "…",
+  "transcript_path": "<the path a hook was handed>",
   "files": { "<path>": { "offset": 0, "last_ids": ["msg_…"] } },
   "on": [ { "number": 346, "id": "<the work item's id, or empty>" } ],
   "turn": { "started_at": "2026-11-27T12:00:00Z", "waiting": false },
@@ -171,8 +172,8 @@ calls can arrive after its parent's `Stop`.
    offset to its end, whole lines only (a last line with no newline is left for the next time). A file that
    is shorter than its offset is read from 0. A line over 64 MiB is skipped. For each record with
    `"type": "assistant"`, a `message.id`, a `message.usage` and a model that is not `<synthetic>`: if the id is
-   among the file's `last_ids`, skip it; else count it once and remember the id (keep the newest 64 ids for
-   each file). A count that is missing or negative makes the record skipped.
+   among the file's `last_ids`, skip it; else count it once and remember the id (keep the newest 8 ids for
+   each file: in 4,104 calls of 58 real files, the records of one message were never apart). A count that is missing or negative makes the record skipped.
 2. Add the counts to each work item in `on`, in equal shares. A share is the whole number division; the
    remainder goes to the first work item in `on`, so that the shares add up to the total. With nothing in
    `on`, add all of it to `""`.
@@ -211,6 +212,56 @@ The rules of one record, settled on 2026-11-27 at the builder's questions:
 
 **Closing a turn** is the time. `seconds` is the closing time minus `turn.started_at`, in whole seconds, and
 never less than 0. Add it to each work item in `on` by the same rule of shares, then clear `turn`.
+
+### Rules settled for step 2
+
+Settled on 2026-11-27 at the builder's questions. Where one of them differs from a sentence elsewhere in this
+section, this one holds.
+
+1. **A file that a command creates is marked `"unread": true`.** A command has no transcript path, so it cannot
+   set the offsets. The first hook that sees the mark sets each file's offset to its size, as `SessionStart`
+   does, and removes the mark. Without it the whole of a running session would land on the work item.
+2. **A hook saves the input's `transcript_path` in the session file.** `on` and `off` need it.
+3. **`on` and `off` settle before they change the set.** With a `transcript_path` and no `unread` mark, the
+   command first reads, adds the tokens to the old set, and, when a turn is open, adds the turn's seconds so
+   far to the old set and sets `started_at` to now, leaving `waiting` as it is. Then it changes `on`. So a
+   session that goes from 346 to 349 in the third minute of a turn gives three minutes to 346.
+4. **`tally on` and `brigade`.** The child gets `HOME`, `PATH`, `CLAUDE_PID` and `CLAUDE_CONFIG_DIR`, and ten
+   seconds. `ok`: the id is kept. `not_found`: exit 2, and no number of that command is added. Any other
+   outcome (no team, no board, a timeout, an answer that is no JSON): the number is taken with an empty id and
+   one line on stderr. A closed work item is taken. With no `brigade` on PATH, the number is taken.
+5. **What the commands print.** `on` and `off` print the set after the command: `on: 346, 349` or
+   `on: nothing`. `tally` prints that line, then for each key of the session's sums:
+
+   ```text
+   346 (on): 1 h 5 min
+     claude-fable-5-2: 3 calls, input 10, output 200, cache read 4,000, cache write 50
+   ```
+
+   The key `""` prints as `no work item` and the model `""` as `model not given`. The cache write is the three
+   kinds added. Under a minute is `0 min`. `fast calls 2` follows the calls when it is not 0. There is no one
+   total of tokens: the kinds do not add up to a meaning. `tally report` prints the same lines without
+   `(on)`; `tally report 346` prints that one, and `346: nothing counted` when there is none. The last line of
+   `tally` and of `tally report` is always
+   `counted from the transcripts; the calls Claude Code makes for itself are not in them`.
+   `--json` prints `{"session_id", "on", "sums"}` for `tally` and `{"sums"}` for `tally report`, with the
+   members of the file, and not that last line.
+6. **`tally report` leaves out a session file** it cannot read or of another `"v"`, with one line on stderr
+   (the file's name, no path), and exits 0.
+7. **A session file that is no JSON, of another `"v"`, or of another `session_id` than its name** is an error:
+   nothing is changed and the file is never written over. A command exits 1.
+8. **Exit codes.** 2 for a usage error, a refused number and "not inside a session"; 1 for another failure;
+   else 0.
+9. **The lock** is `sessions/<key>.lock`, taken with `flock`, waited for at most five seconds, then an error.
+   The lock file stays.
+10. **The directories** `tally` and `sessions` are made with mode 0700. A symbolic link or a file in the place
+    of either is refused, and one with another mode is set to 0700. A parent that Tally has to make is made
+    0700; one that is there is left as it is. `HOME` unset is an error.
+11. **Times** are RFC 3339 in UTC, in whole seconds. `calls` and `fast_calls` are shared like the tokens: one
+    call over two work items is 1 and 0.
+12. **`make build`** writes `bin/tally`, and `make check` runs `go test -race ./...`.
+13. **The turn rules are functions of `internal/state`**, given the time and the reading. `tally hook` and the
+    shape of a hook's input are step 3.
 
 ### The commands
 
@@ -299,6 +350,15 @@ without the hooks.
 - The session file has mode 0600 and its directory 0700; a symlink in its place is refused.
 - Two writers at once lose nothing. Run the test with `-race`.
 - `tally` outside a session prints `tally: not inside a session` and exits 2.
+- A file that a command made is marked `unread`; the first hook rule that sees it sets the offsets to the
+  files' sizes and removes the mark, and nothing of the transcript before that is counted.
+- `off 346` and `on 349` in the third minute of an open turn: 346 has the seconds and the tokens up to the
+  command, 349 what comes after.
+- An unknown number among several refuses the whole command with exit 2. A `brigade` that times out, or
+  answers no JSON, lets the number in with an empty id and a line on stderr.
+- A session file of another `"v"` is never written over, and `tally report` leaves it out with exit 0.
+- The lock is given up on after five seconds, with an error.
+- A `subagents` folder that cannot be listed is left out, and the transcript is counted.
 
 ### Step 3. The hooks and the plugin
 
