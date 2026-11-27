@@ -1,14 +1,16 @@
 {
-  "version": 1,
   "adapter": "rest",
   "url": "https://brigade.appshapes.com",
   "team_ref": "3b8904c6-6b11-41aa-a0e7-36bc3986c666",
   "team_name": "appshapes",
+  "version": 1,
   "gateway": {
     "email": "appshapes-team@appshapes.com",
     "slack": "appshapes.slack.com: @brigade"
   },
   "sync": {
+    "folders": [".brigade"],
+    "state": ".brigade/state",
     "board": true
   }
 }

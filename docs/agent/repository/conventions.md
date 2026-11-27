@@ -25,5 +25,10 @@
   invariants.md, what leaves a member's machine, or what Tally asks of Brigade needs an ADR and the owner.
 - **Brigade.** Never change `appshapes/brigade` for Tally's sake, and never open a pull request there, without
   the owner's word. Tally uses what Brigade's released command line gives.
+- **The team's folder.** This repository is on the Brigade team `appshapes`: `.brigade.json` is its team file.
+  The folder `.brigade/` is shared with every teammate's checkout of this repository by file sync, and git
+  ignores it. `.brigade/state/` holds each session's state entry, which Brigade's hooks write. A review's
+  findings and a hand-over between sessions go in `.brigade/review/<work item>/`. Never put a secret there: a
+  teammate's machine reads and writes everything in it.
 - **Scratch** goes in `.ignored/` (gitignored) or the session's scratchpad, never in the repository root.
 - **Dates** are absolute (`2026-11-27`), never relative. The word is "work item".
