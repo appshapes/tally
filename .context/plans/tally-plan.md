@@ -1,0 +1,294 @@
+# The plan for Tally (work item 538)
+
+Written on 2026-11-27 by the owner's session `reviewer-session-usage-rjae`. It is the whole brief for the
+session that builds Tally. The rules it must keep are in
+[`docs/agent/repository/invariants.md`](../../docs/agent/repository/invariants.md), and the decision behind
+them is [ADR 0001](../../docs/decisions/0001-keep-time-and-tokens-per-work-item-in-a-plugin-beside-brigade.md).
+
+## 1. How to work this plan
+
+1. Work the steps of section 5 in their order, one at a time. Do not start a step before the one before it is
+   reviewed.
+2. Each step has **Do**, **Done when** and **Stop and ask if**. A step is done when every "Done when" line was
+   shown on the running thing, and its output is in a comment on work item 538.
+3. Where this plan is silent, unclear or wrong, stop and ask. Do not design around it. Write to the owner's
+   session `reviewer-session-usage-rjae` with `brigade send`, or ask the owner, and wait.
+4. Build only what the step names. No option, flag, file or command that this plan does not name.
+5. A fact in section 3 is marked **seen** (measured on 2026-11-27, Claude Code 2.1.332), **documented**
+   (Claude Code's documentation, read that day) or **not known**. Step 0 turns each "not known" into "seen".
+
+## 2. What Tally does
+
+A member's session works on work items. At the end of each turn, Tally adds the turn's time and the turn's
+tokens to every work item the session is on. Nothing else.
+
+```text
+tally on 346 349        this session works on 346 and 349 from now on
+tally off 346           it no longer works on 346
+tally                   what this session works on, and what it has added to each
+tally report            every work item this machine has added to: time and tokens
+```
+
+A turn of four minutes that used 1,000,000 tokens, in a session that is on 346 and 349, adds two minutes and
+500,000 tokens to each. An hour of waiting between two turns adds nothing.
+
+## 3. The facts to build on
+
+### What Claude Code gives a plugin
+
+| Fact | Status |
+| --- | --- |
+| Every hook gets JSON on stdin with `session_id`, `transcript_path`, `cwd` and `hook_event_name`. | documented |
+| The transcript "is written asynchronously and may lag the in-memory conversation". | documented |
+| A subagent's calls are not in the transcript. They are in `agent-<id>.jsonl` files, in the folder `<transcript path without .jsonl>/subagents/`. | seen: 15 such files with 228 model calls beside six transcripts with 1,714, and no sidechain record inside a transcript |
+| A hook command's `timeout` is in seconds. A SessionEnd hook has 1.5 seconds unless its `timeout` raises it. | documented |
+| `"async": true` runs a command hook in the background. Whether `Stop` allows it is not known. | documented, in part |
+| A plugin's hooks get `CLAUDE_PLUGIN_ROOT` and each option as `CLAUDE_PLUGIN_OPTION_<KEY>`. | documented |
+| A plugin's `bin/` is on the Bash tool's PATH while the plugin is enabled. | documented |
+| A command the model runs sees `CLAUDE_CODE_SESSION_ID`, which holds the session's id, and `CLAUDE_PID`. | seen; not documented |
+| Whether `Stop` runs when the user interrupts a turn. `StopFailure` exists for a turn that ends on an API error. | not known |
+| No hook input and no variable carries tokens or cost. | documented |
+
+### What a transcript holds
+
+Seen on 2.1.332. One line is one JSON record.
+
+- A model call is a record with `"type": "assistant"`. Its `message.id` names the call, `message.model` the
+  model (a bare id such as `claude-fable-5-2`), and `message.usage` the counts.
+- Claude Code writes one record for each content block of a message. Every one of them carries the same
+  `message.id` and the same `message.usage` (1,714 messages checked, 1,201 of them with several records). So a
+  call is counted once, at the first record with its id.
+- `message.usage` has `input_tokens`, `output_tokens`, `cache_read_input_tokens` and
+  `cache_creation_input_tokens`. Its member `cache_creation` splits the last one into
+  `ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`. It also has `speed` (`standard` or `fast`).
+- A record whose `message.model` is `<synthetic>` is an error text, not a call. It is not counted.
+- Every record has a `timestamp`.
+
+### What Brigade gives
+
+Seen with the released 0.61.0. Tally uses these as they are and asks Brigade for nothing more.
+
+- `brigade work-item show <number> --json` prints one JSON document with `ok`, `protocol_version` and
+  `result`. `result.item` has `id`, `number`, `title`, `list`, `tags` and `closed`.
+- In a Claude Code session, Brigade's `bin/` is on the Bash tool's PATH, so a command the model runs can call
+  `brigade` by name. Whether a hook of another plugin can is not known. Tally's hooks never call `brigade`.
+
+## 4. The design
+
+### One binary, written in Go
+
+`tally`, built from `cmd/tally`. It is the command the model runs and the program the hooks run. Go, so that
+the readers and tests of Brigade's removed build carry over (section 6). macOS and Linux first.
+
+### Where Tally keeps its files
+
+`$HOME/.local/state/tally/`, mode 0700. One file for each session, `sessions/<key>.json`, mode 0600, where the
+key is the first 32 hex digits of the SHA-256 of the session id. A file is written whole and atomically (a
+temporary file in the same directory, then a rename), under a lock file for that session, because a hook and
+a command can run at once. No symlink is followed and no file over 1 MiB is read.
+
+```json
+{
+  "v": 1,
+  "session_id": "…",
+  "files": { "<path>": { "offset": 0, "last_ids": ["msg_…"] } },
+  "on": [ { "number": 346, "id": "<the work item's id, or empty>" } ],
+  "turn": { "started_at": "2026-11-27T12:00:00Z" },
+  "sums": {
+    "346": { "seconds": 120, "models": { "claude-fable-5-2": { "calls": 3, "input": 10, "output": 200,
+             "cache_read": 4000, "cache_write_5m": 0, "cache_write_1h": 50, "fast_calls": 0 } } },
+    "": { "seconds": 0, "models": {} }
+  }
+}
+```
+
+The key `""` of `sums` is "no work item": what a session spent with no work item on. A session's file is never
+removed for its age.
+
+### The hooks
+
+The plugin's `hooks/hooks.json` names four, in the exec form (`command` and `args`), each with a `timeout` of
+10 seconds. Each runs `tally hook <event>` and reads the hook's JSON from stdin.
+
+| Hook | What `tally hook` does |
+| --- | --- |
+| `SessionStart` | Creates the session's file if there is none. For a file it creates, each offset is the file's size now: what was spent before Tally's first reading is no work item's. |
+| `UserPromptSubmit` | If a turn is open (no `Stop` came), closes it first. Then sets `turn.started_at` to now. |
+| `Stop` | Closes the turn. |
+| `SessionEnd` | Closes an open turn. |
+
+Any hook that finds no file for its session creates it as `SessionStart` does. A subagent file that appears
+later has no saved offset and is read from 0.
+
+A hook prints nothing on stdout and always exits 0. On any error it writes one line to stderr and changes
+nothing, so the next event counts what this one could not.
+
+After `/clear` Claude Code gives the session a new id. How `on` follows the session across a `/clear` or a
+resume is decided after step 0, item 7. Until then a new session id starts with nothing on.
+
+### Closing a turn
+
+Under the session's lock, in this order:
+
+1. **Time.** `seconds` is now minus `turn.started_at`, in whole seconds. For a turn with no `Stop`, it is the
+   `timestamp` of the last record read in step 2 minus `turn.started_at`. With no `turn.started_at` it is 0.
+2. **Tokens.** For the transcript and for each `agent-*.jsonl` file in its `subagents` folder: read from the
+   file's saved offset to its end, whole lines only (a last line with no newline is left for the next time).
+   A file that is shorter than its offset is read from 0. A line over 64 MiB is skipped. For each record with
+   `"type": "assistant"`, a `message.id`, a `message.usage` and a model that is not `<synthetic>`: if the id is
+   among the file's `last_ids`, skip it; else count it once and remember the id (keep the newest 64 ids for
+   each file). A count that is missing or negative makes the record skipped.
+3. **Add.** Add the seconds and the counts to each work item in `on`, in equal shares. A share is the whole
+   number division; the remainder goes to the first work item in `on`, so that the shares add up to the
+   total. With nothing in `on`, add all of it to `""`.
+4. Save the new offsets, clear `turn`, write the file.
+
+### The commands
+
+- `tally on <number>...`: adds each number to `on`. If `brigade` is on PATH, it first runs
+  `brigade work-item show <number> --json`; a number the board does not have is refused with exit 2, and the
+  work item's `id` is kept. Without `brigade`, any positive number is taken.
+- `tally off [<number>...]`: takes the numbers out of `on`; with none, empties it.
+- `tally`: prints the session's work items and, for each, its time and its tokens. `--json` prints the same as
+  JSON.
+- `tally report [<number>] [--json]`: adds up every session file on this machine and prints each work item's
+  time and tokens, by model.
+- `tally hook <event>`: for the hooks.
+
+A command finds its session in `CLAUDE_CODE_SESSION_ID`. With that variable unset it prints
+`tally: not inside a session` and exits 2, except `tally report`, which needs no session.
+
+Time is printed as hours and minutes (`1 h 5 min`). Tokens are printed in full, with a thousands separator.
+
+### The skill
+
+One skill, `plugin/skills/work/SKILL.md`, that tells the model: run `tally on <number>` when it takes a work
+item, `tally off <number>` when it stops work on it, several can be on at once, and `tally` shows the user
+what was counted. Brigade's skills are not changed.
+
+## 5. The steps
+
+### Step 0. Prove first
+
+**Do.** Make a throwaway plugin under `.ignored/` with one script as each of the four hooks, which appends the
+hook's stdin and the time to a file. Start Claude Code with it (`claude --plugin-dir`) and run each case
+below. Write what you saw to `docs/experiments/E1-what-a-hook-sees.md`: the Claude Code version, the date, the
+case, the exact output. Record no prompt text and no file content, only field names, sizes and times.
+
+1. The four hooks fire, and each input has `session_id` and `transcript_path`.
+2. Interrupt a turn with Esc. Does `Stop` fire? What fires instead, if anything?
+3. At `Stop`, is the turn's last `assistant` record already in the transcript? Twenty turns: for each, the
+   file's size at the hook and one second later.
+4. Run a turn that uses a subagent. When does `agent-<id>.jsonl` appear, and is it complete at the parent's
+   `Stop`?
+5. Does a hook see `CLAUDE_CODE_SESSION_ID`? Does a command the model runs, and is its value the hook's
+   `session_id`?
+6. Add `"async": true` to the `Stop` hook. Is it accepted, and does the turn end without waiting?
+7. `/clear`, and a resume: which hooks fire, with which `session_id` and which `source`, and what does
+   `CLAUDE_CODE_SESSION_ID` hold in a command the model runs afterwards?
+8. How long does reading 100 MB of transcript from offset 0 take with a Go program that decodes each line?
+
+**Done when.** Each of the eight has an answer in the report, and the report is pushed.
+
+**Stop and ask if** an answer contradicts section 4. Examples: `Stop` does not fire on an interrupt and nothing
+else does; the transcript lags by more than a second; a subagent's file is written after the parent's `Stop`.
+Say what you found and wait for the design to be changed.
+
+### Step 1. The reader
+
+**Do.** Start the module with `go mod init github.com/appshapes/tally`, on the Go version that Brigade's
+`go.mod` names, and with no dependency outside the standard library unless the owner agrees to one. Then
+`internal/reader`: given a transcript path and the saved offsets, return the counts by model, the new offsets
+and the time of the last record. Take `count` and its test from Brigade's removed build (section 6)
+and add the subagent files, the sums by model and the two kinds of cache write. Write fixtures by hand in
+`internal/reader/testdata/`: no real transcript goes into the repository.
+
+**Done when.** `go test ./internal/reader/` passes with a test for each line below.
+
+- A message written as three records with one id counts once.
+- A transcript with a `subagents` folder gives the calls of both.
+- Two models in one turn give two sums.
+- A 5-minute and a 1-hour cache write land in their own counts.
+- A `<synthetic>` record, a line that is not JSON and a line over the cap are skipped and the rest is counted.
+- A second read from the saved offsets returns nothing; after one more line is appended it returns that call.
+- A file shorter than its offset is read from the start.
+- A last line with no newline is not counted until its newline arrives.
+
+`make check` now also runs `go vet ./...` and `go test ./...`, and `.github/workflows/ci.yml` runs
+`make check`.
+
+### Step 2. The state and the commands
+
+**Do.** `internal/state` (the session file, the lock, the atomic private write) and the commands of section 4,
+without the hooks.
+
+**Done when.** Tests pass for each line below, and the built `bin/tally` shows the same by hand.
+
+- `on 346 349`, then `off 346`, leaves 349.
+- A number that `brigade` does not know is refused with exit 2. Use a fake `brigade` on PATH in the test.
+- 240 seconds and 1,000,001 input tokens over two work items give 120 seconds each, and 500,001 and 500,000
+  tokens.
+- With nothing on, a turn's counts go to `""`.
+- The session file has mode 0600 and its directory 0700; a symlink in its place is refused.
+- Two writers at once lose nothing. Run the test with `-race`.
+- `tally` outside a session prints `tally: not inside a session` and exits 2.
+
+### Step 3. The hooks and the plugin
+
+**Do.** `tally hook <event>`, `plugin/.claude-plugin/plugin.json`, `plugin/hooks/hooks.json`, and
+`make plugin-dev`, which builds `plugin/bin/tally` and starts Claude Code with `--plugin-dir plugin`.
+
+**Done when**, in a live session, with the outputs in the work item's comment:
+
+- Two turns a few minutes apart add the turns' seconds, and not the wait between them.
+- A turn that uses a subagent adds the subagent's calls. Check the sum against a count made by hand from the
+  files.
+- With 346 and 349 on, a turn adds to both; after `off 346`, the next turn adds to 349 alone.
+- An interrupted turn is counted at the next prompt.
+- A hook given broken JSON on stdin exits 0, prints nothing on stdout, and the next turn is counted in full.
+- With the plugin not installed, a session runs no code of Tally and writes no file: show that
+  `$HOME/.local/state/tally/` does not change.
+
+### Step 4. The skill
+
+**Do.** The skill of section 4.
+
+**Done when** a session that is asked to take a work item runs `tally on` unasked, and runs `tally off` when
+it lands it.
+
+**After step 4 the first version is done.** Stop there. Every later step needs the owner's word.
+
+## 6. What to carry over from Brigade's removed build
+
+The build is in `appshapes/brigade` at commit 57b659c8. Read a file with `git show 57b659c8:<path>` in a
+checkout of that repository. Copy code into this repository; never import from Brigade.
+
+| File at 57b659c8 | Use |
+| --- | --- |
+| `internal/harness/transcript/transcript.go`: `Reader`, `consume`, `count`, `Tokens` | The line reading with a saved offset and a size cap, and the once-per-id count. Step 1. |
+| `internal/harness/transcript/tokens_test.go` | The shape of the reader's tests. Step 1. |
+| `internal/harness/usage/usage.go`: `Write`, `readCapped` | The private atomic write and the capped, symlink-refusing read. Step 2. |
+| `internal/adapterkit`: `WriteAtomic`, `OpenNoFollow`, `LockFile` | What the two above call. Copy what is used, with its tests. Step 2. |
+
+Not carried over: `internal/harness/usage/prices.go` (no price table), `internal/harness/workitem/work.go` (no
+spans), `internal/harness/watch/usage.go` (no watcher).
+
+## 7. Later steps, each at the owner's word
+
+5. **A release that others can install**: a launcher that fetches the release's binary and checks its
+   checksum, as Brigade's `plugin/bin/brigade` does, the release steps, and a marketplace file.
+6. **Sharing with the team**, off unless a member turns it on.
+7. **The other harnesses**: Codex CLI, Grok Build, Muse Code, Antigravity CLI. Brigade's removed build has
+   readers for the first three (`internal/harness/watch/hostfacts_codex.go`, `hostfacts_muse.go`,
+   `grokname.go` at 57b659c8); none was proven live for sums by work item.
+8. **A budget on a work item** (Brigade's work item 350).
+9. **A cost the harness states itself**: Claude Code gives one to a member's status line only.
+
+## 8. The owner's to decide
+
+1. **How a team sees totals** (step 6). A comment on the work item through `brigade work-item comment`, at
+   most one for each session and work item, which changes nothing in Brigade; or one number on a work item
+   that anything can add to, which is a change to Brigade; or no shared total.
+2. **Windows.** The first version is for macOS and Linux.
+3. **Whether Tally is listed in Brigade's marketplace**, by a pinned reference to this repository, once it is
+   released.

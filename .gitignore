@@ -1,0 +1,35 @@
+# scratch files (conventions.md: ephemeral scratch goes here)
+.ignored/
+
+# Claude: local-only overrides (absent in fresh clones)
+CLAUDE.user.md
+
+# Claude Code local state that `git add --verbose :/ .` would otherwise sweep in
+.claude/settings.local.json
+.claude/.claude-md-seen-mtimes
+.claude/worktrees/
+.serena/
+
+# Brigade: a folder the team's file sync keeps, never the repository's
+.brigade/
+
+# Go: built binaries and coverage never ship from the tree
+bin/
+dist/
+plugin/bin/tally
+cover.out
+*.test
+
+# macOS: one Finder visit to any directory would otherwise commit a binary dropping
+.DS_Store
+._*
+.Spotlight-V100
+.Trashes
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# playwright-cli page snapshots (they capture whole pages)
+.playwright-cli/

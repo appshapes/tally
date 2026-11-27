@@ -1,0 +1,16 @@
+# Decisions
+
+One file for each decision, `NNNN-short-title.md`, copied from [0000-template.md](0000-template.md) with the
+next number and listed below, in the same change as the code, the rule or the page it explains.
+
+- A file is never Proposed. A decision that waits on someone is a work item on the Brigade Board tagged
+  `decision`, in the template's sections; the file is written when it is decided.
+- Its Status is `Accepted`, `Accepted; superseded in part by NNNN`, `Superseded by NNNN` or `Rejected`.
+- Once it is on `master` it keeps its text. Its Status line changes when a later ADR supersedes it, and a fact
+  that was wrong when it was written is corrected under a dated header entry,
+  `- **Corrected:** YYYY-MM-DD: <what was wrong, and what the ADR says now>`. The title and the Decision section
+  never change, and an ADR is never removed or renamed: a change of mind is a new ADR.
+
+## The decisions
+
+- [0001. Keep time and tokens per work item in a plugin beside Brigade](0001-keep-time-and-tokens-per-work-item-in-a-plugin-beside-brigade.md)

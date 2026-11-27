@@ -1,0 +1,29 @@
+# Invariants: what Tally is, what it reads, what it never does
+
+The first seven are the owner's rules of 2026-11-27 ([ADR 0001](../../decisions/0001-keep-time-and-tokens-per-work-item-in-a-plugin-beside-brigade.md)).
+A change to any rule here is the owner's alone.
+
+- **Tally is not Brigade.** It adds nothing to Brigade and changes no Brigade output: nothing of it shows in
+  `brigade sessions`, on the board's page or in a Brigade skill. It calls the `brigade` command line as
+  released, and it works without Brigade: a work item is then a number the session names.
+- **A team that does not install it incurs nothing**, and an installed Tally runs only when a hook runs: no
+  timer, no watcher, no background process. An idle session runs none of its code.
+- **A session can work on several work items at once.**
+- **It keeps numbers that are added to.** For each work item, the time spent and the tokens are sums. No start
+  time, no stop time and no span is kept. Idle time is not work: only the time of a turn counts.
+- **It reads at the end of a turn**, never on a clock.
+- **No price table.** Tally reports tokens. It shows a cost only where the harness itself states one, and says
+  whose figure it is.
+- **Sharing is off unless a member turns it on.** With it off, Tally writes only in its own data directory and
+  sends nothing anywhere.
+- **It measures; the model does not estimate.** Every count comes from the harness's own records. The session
+  says which work items a turn was for, and nothing else.
+- **What it reads.** The transcript a hook is handed, and the subagent files of the same session beside it.
+  Never a harness's auth file, never `$CLAUDE_CONFIG_DIR/sessions/*.key`, never another session's files.
+  Never hardcode `~/.claude`: use `CLAUDE_CONFIG_DIR`, and `~/.claude` only when it is unset.
+- **Its files are private.** Mode 0600 in a directory of mode 0700, written whole and atomically, no symlink
+  followed, a size cap on everything it reads.
+- **Secrets.** None in the repository, on a command line, in a log or on a work item.
+- **A hook's stdout is the harness's.** Nothing is printed there but what the harness reads; diagnostics go to
+  stderr. A hook never fails a turn: on an error it exits 0 and leaves the count for the next event.
+- **Never spawn with a shell** in shipped code: an argument array, with an allow-listed environment.
