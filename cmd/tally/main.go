@@ -1,0 +1,461 @@
+// Command tally counts the time and the tokens of a coding session by
+// work item. It is the command a session's model runs:
+//
+//	tally on 346 349        this session works on 346 and 349 from now on
+//	tally off 346           it no longer works on 346
+//	tally                   what this session works on, and what it has added to each
+//	tally report            every work item this machine has added to: time and tokens
+//
+// The plan (.context/plans/tally-plan.md, section 4) has the rules.
+package main
+
+import (
+	"context"
+	"encoding/json/v2"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/appshapes/tally/internal/reader"
+	"github.com/appshapes/tally/internal/state"
+)
+
+// The exit codes: 2 for a usage error, a refused number and "not inside a
+// session"; 1 for another failure.
+const (
+	exitOK      = 0
+	exitFailure = 1
+	exitUsage   = 2
+)
+
+const usage = `usage:
+  tally on <number>...          this session works on these work items from now on
+  tally off [<number>...]       it no longer works on them; with no number, on none
+  tally [--json]                what this session works on, and what it has added to each
+  tally report [<number>] [--json]   every work item this machine has added to
+`
+
+// lastLine is always the last line of `tally` and of `tally report`.
+const lastLine = "counted from the transcripts; the calls Claude Code makes for itself are not in them"
+
+// sessionVariable holds the session's id, in a hook and in a command the
+// model runs.
+const sessionVariable = "CLAUDE_CODE_SESSION_ID"
+
+// brigadeWait is how long `tally on` waits for one answer of brigade.
+var brigadeWait = 10 * time.Second
+
+// brigadeEnvironment is what the brigade child gets, and nothing else.
+var brigadeEnvironment = []string{"HOME", "PATH", "CLAUDE_PID", "CLAUDE_CONFIG_DIR"}
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr, time.Now))
+}
+
+// app is one run of the command.
+type app struct {
+	env    func(string) string
+	stdout io.Writer
+	stderr io.Writer
+	now    func() time.Time
+}
+
+func run(args []string, env func(string) string, stdout, stderr io.Writer, now func() time.Time) int {
+	a := app{env: env, stdout: stdout, stderr: stderr, now: now}
+	asJSON := false
+	var words []string
+	for _, arg := range args {
+		switch {
+		case arg == "--json":
+			asJSON = true
+		case strings.HasPrefix(arg, "-"):
+			return a.usage()
+		default:
+			words = append(words, arg)
+		}
+	}
+	switch {
+	case len(words) == 0:
+		return a.status(asJSON)
+	case words[0] == "on" && !asJSON && len(words) > 1:
+		return a.on(words[1:])
+	case words[0] == "off" && !asJSON:
+		return a.off(words[1:])
+	case words[0] == "report" && len(words) <= 2:
+		return a.report(words[1:], asJSON)
+	}
+	return a.usage()
+}
+
+func (a app) usage() int {
+	fmt.Fprint(a.stderr, usage)
+	return exitUsage
+}
+
+func (a app) fail(err error) int {
+	fmt.Fprintf(a.stderr, "tally: %v\n", err)
+	return exitFailure
+}
+
+// session gives the session's id and Tally's directory. ok is false, with
+// the line printed, when the command is not inside a session.
+func (a app) session() (id string, dir state.Dir, code int, ok bool) {
+	id = a.env(sessionVariable)
+	if id == "" {
+		fmt.Fprintln(a.stderr, "tally: not inside a session")
+		return "", state.Dir{}, exitUsage, false
+	}
+	dir, err := state.In(a.env("HOME"))
+	if err != nil {
+		return "", state.Dir{}, a.fail(err), false
+	}
+	return id, dir, exitOK, true
+}
+
+// numbers reads work item numbers: whole numbers over 0, each one time.
+func numbers(words []string) ([]int64, bool) {
+	var out []int64
+	for _, word := range words {
+		n, err := strconv.ParseInt(word, 10, 64)
+		if err != nil || n <= 0 || strings.HasPrefix(word, "+") {
+			return nil, false
+		}
+		seen := false
+		for _, m := range out {
+			seen = seen || m == n
+		}
+		if !seen {
+			out = append(out, n)
+		}
+	}
+	return out, true
+}
+
+func (a app) on(words []string) int {
+	nums, ok := numbers(words)
+	if !ok {
+		return a.usage()
+	}
+	id, dir, code, ok := a.session()
+	if !ok {
+		return code
+	}
+	// Brigade is asked before the lock is taken: an answer can take seconds.
+	items := make([]state.WorkItem, len(nums))
+	for i, n := range nums {
+		itemID, known := a.ask(n)
+		if !known {
+			fmt.Fprintf(a.stderr, "tally: the board has no work item %d; nothing was changed\n", n)
+			return exitUsage
+		}
+		items[i] = state.WorkItem{Number: n, ID: itemID}
+	}
+	return a.change(id, dir, func(s *state.Session) { s.SetOn(items) })
+}
+
+func (a app) off(words []string) int {
+	nums, ok := numbers(words)
+	if !ok {
+		return a.usage()
+	}
+	id, dir, code, ok := a.session()
+	if !ok {
+		return code
+	}
+	return a.change(id, dir, func(s *state.Session) { s.SetOff(nums) })
+}
+
+// change is `on` and `off`: it settles, then changes the set, then prints
+// the set. A file it makes is marked unread. To settle is to read and add
+// the tokens to the old set, and to add the seconds of an open turn so
+// far; it needs the transcript's path, which a hook saved.
+func (a app) change(id string, dir state.Dir, set func(*state.Session)) int {
+	var now []state.WorkItem
+	err := dir.Update(id, func(s *state.Session, isNew bool) error {
+		if isNew {
+			s.Unread = true
+		}
+		if s.TranscriptPath != "" && !s.Unread {
+			leftOut, err := s.Read(s.TranscriptPath)
+			if err != nil {
+				return err
+			}
+			a.sayLeftOut(leftOut)
+			s.Settle(a.now())
+		}
+		set(s)
+		now = s.On
+		return nil
+	})
+	if err != nil {
+		return a.fail(err)
+	}
+	fmt.Fprintln(a.stdout, onLine(now))
+	return exitOK
+}
+
+func (a app) sayLeftOut(paths []string) {
+	for _, path := range paths {
+		fmt.Fprintf(a.stderr, "tally: left out %s: it cannot be read\n", filepath.Base(path))
+	}
+}
+
+// ask asks brigade for a work item. known is false only when the board
+// says it has no such work item. With no brigade on PATH, and for any
+// other outcome, the number is taken with an empty id; the other outcomes
+// print one line.
+func (a app) ask(number int64) (id string, known bool) {
+	brigade := lookPath("brigade", a.env("PATH"))
+	if brigade == "" {
+		return "", true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), brigadeWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, brigade, "work-item", "show", strconv.FormatInt(number, 10), "--json")
+	cmd.Env = []string{}
+	for _, name := range brigadeEnvironment {
+		if value := a.env(name); value != "" {
+			cmd.Env = append(cmd.Env, name+"="+value)
+		}
+	}
+	// The child has a process group of its own, and at the end of the wait
+	// the whole group is killed, so that nothing it started stays alive.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 100 * time.Millisecond
+	answerBytes := &capped{max: maxAnswerBytes}
+	cmd.Stdout = answerBytes
+	_ = cmd.Run()
+	out := answerBytes.data
+	var answer struct {
+		OK     *bool `json:"ok"`
+		Result struct {
+			Item struct {
+				ID string `json:"id"`
+			} `json:"item"`
+		} `json:"result"`
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	switch err := json.Unmarshal(out, &answer); {
+	case err == nil && answer.OK != nil && *answer.OK:
+		return answer.Result.Item.ID, true
+	case err == nil && answer.OK != nil && answer.Error.Code == "not_found":
+		return "", false
+	}
+	fmt.Fprintf(a.stderr, "tally: brigade gave no answer for work item %d; it is taken without its id\n", number)
+	return "", true
+}
+
+// maxAnswerBytes caps what Tally keeps of an answer of brigade. A longer
+// answer is cut, and is then no JSON.
+const maxAnswerBytes = 8 << 20
+
+// capped keeps the first max bytes that are written to it.
+type capped struct {
+	data []byte
+	max  int
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if room := c.max - len(c.data); room > 0 {
+		c.data = append(c.data, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
+}
+
+// lookPath finds a program in the directories of a PATH value. It gives ""
+// when there is none. An entry that is no absolute path is passed over, so
+// that a program of the current directory is never run.
+func lookPath(name, path string) string {
+	for _, dir := range filepath.SplitList(path) {
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if fi, err := os.Stat(candidate); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func (a app) status(asJSON bool) int {
+	id, dir, code, ok := a.session()
+	if !ok {
+		return code
+	}
+	s, err := dir.Load(id)
+	if err != nil {
+		return a.fail(err)
+	}
+	if s == nil {
+		s = &state.Session{SessionID: id}
+	}
+	if asJSON {
+		return a.printJSON(struct {
+			SessionID string                `json:"session_id"`
+			On        []state.WorkItem      `json:"on"`
+			Sums      map[string]*state.Sum `json:"sums"`
+		}{id, orEmpty(s.On), orNoSums(s.Sums)})
+	}
+	fmt.Fprintln(a.stdout, onLine(s.On))
+	on := map[string]bool{}
+	for _, item := range s.On {
+		on[strconv.FormatInt(item.Number, 10)] = true
+	}
+	a.printSums(s.Sums, on)
+	fmt.Fprintln(a.stdout, lastLine)
+	return exitOK
+}
+
+func (a app) report(words []string, asJSON bool) int {
+	nums, ok := numbers(words)
+	if !ok {
+		return a.usage()
+	}
+	dir, err := state.In(a.env("HOME"))
+	if err != nil {
+		return a.fail(err)
+	}
+	sessions, leftOut, err := dir.All()
+	if err != nil {
+		return a.fail(err)
+	}
+	for _, name := range leftOut {
+		fmt.Fprintf(a.stderr, "tally: left out %s: it is no session file of this version\n", name)
+	}
+	sums := state.Total(sessions)
+	if len(nums) == 1 {
+		key := strconv.FormatInt(nums[0], 10)
+		one := map[string]*state.Sum{}
+		if sum, ok := sums[key]; ok {
+			one[key] = sum
+		}
+		sums = one
+		if len(one) == 0 && !asJSON {
+			fmt.Fprintf(a.stdout, "%s: nothing counted\n%s\n", key, lastLine)
+			return exitOK
+		}
+	}
+	if asJSON {
+		return a.printJSON(struct {
+			Sums map[string]*state.Sum `json:"sums"`
+		}{sums})
+	}
+	a.printSums(sums, nil)
+	fmt.Fprintln(a.stdout, lastLine)
+	return exitOK
+}
+
+func (a app) printJSON(v any) int {
+	data, err := json.Marshal(v, json.Deterministic(true))
+	if err != nil {
+		return a.fail(err)
+	}
+	fmt.Fprintf(a.stdout, "%s\n", data)
+	return exitOK
+}
+
+func orEmpty(on []state.WorkItem) []state.WorkItem {
+	if on == nil {
+		return []state.WorkItem{}
+	}
+	return on
+}
+
+func orNoSums(sums map[string]*state.Sum) map[string]*state.Sum {
+	if sums == nil {
+		return map[string]*state.Sum{}
+	}
+	return sums
+}
+
+// onLine is the line that says what a session is on.
+func onLine(on []state.WorkItem) string {
+	if len(on) == 0 {
+		return "on: nothing"
+	}
+	parts := make([]string, len(on))
+	for i, item := range on {
+		parts[i] = strconv.FormatInt(item.Number, 10)
+	}
+	return "on: " + strings.Join(parts, ", ")
+}
+
+// printSums prints, for each work item, its time and then one line for
+// each model. on marks the work items the session is on.
+func (a app) printSums(sums map[string]*state.Sum, on map[string]bool) {
+	for _, key := range state.Keys(sums) {
+		sum := sums[key]
+		if sum == nil {
+			continue
+		}
+		name := key
+		if key == state.NoWorkItem {
+			name = "no work item"
+		}
+		if on[key] {
+			name += " (on)"
+		}
+		fmt.Fprintf(a.stdout, "%s: %s\n", name, duration(sum.Seconds))
+		models := make([]string, 0, len(sum.Models))
+		for model := range sum.Models {
+			models = append(models, model)
+		}
+		// By name, and "model not given" last.
+		sort.Slice(models, func(i, j int) bool {
+			if (models[i] == "") != (models[j] == "") {
+				return models[j] == ""
+			}
+			return models[i] < models[j]
+		})
+		for _, model := range models {
+			fmt.Fprintf(a.stdout, "  %s\n", modelLine(model, sum.Models[model]))
+		}
+	}
+}
+
+func modelLine(model string, c reader.Counts) string {
+	if model == "" {
+		model = "model not given"
+	}
+	line := model + ": " + thousands(c.Calls) + " calls"
+	if c.FastCalls != 0 {
+		line += ", fast calls " + thousands(c.FastCalls)
+	}
+	written := c.CacheWrite5m + c.CacheWrite1h + c.CacheWriteUnsplit
+	return line + ", input " + thousands(c.Input) + ", output " + thousands(c.Output) +
+		", cache read " + thousands(c.CacheRead) + ", cache write " + thousands(written)
+}
+
+// duration prints seconds as hours and minutes: `1 h 5 min`, `5 min`, and
+// `0 min` under a minute.
+func duration(seconds int64) string {
+	minutes := seconds / 60
+	if minutes < 60 {
+		return strconv.FormatInt(minutes, 10) + " min"
+	}
+	return strconv.FormatInt(minutes/60, 10) + " h " + strconv.FormatInt(minutes%60, 10) + " min"
+}
+
+// thousands prints a count in full, with a thousands separator.
+func thousands(n int64) string {
+	digits := strconv.FormatInt(n, 10)
+	var b strings.Builder
+	for i, d := range digits {
+		if i > 0 && (len(digits)-i)%3 == 0 {
+			b.WriteByte(',')
+		}
+		b.WriteRune(d)
+	}
+	return b.String()
+}

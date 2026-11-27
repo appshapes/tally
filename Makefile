@@ -19,13 +19,19 @@ help: ## Show this help message
 # ========== The gate ==========
 
 .PHONY: check
-check: ## The gate: the rule files, the plan and the decisions are in place, every decision is in the index, no tracked file holds a conflict marker, and go vet and go test pass
+check: ## The gate: the rule files, the plan and the decisions are in place, every decision is in the index, no tracked file holds a conflict marker, and go vet and go test -race pass
 	@for f in $(required); do test -s "$$f" || { echo "check: $$f is missing or empty" >&2; exit 1; }; done
 	@for f in docs/decisions/[0-9][0-9][0-9][0-9]-*.md; do b=$$(basename "$$f"); test "$$b" = 0000-template.md || grep -q "($$b)" docs/decisions/README.md || { echo "check: $$b is not listed in docs/decisions/README.md" >&2; exit 1; }; done
 	@if git grep -n -E '^(<<<<<<<|>>>>>>>)( |$$)' -- . ':(exclude)Makefile' >&2; then echo "check: a conflict marker is left" >&2; exit 1; fi
 	go vet ./...
-	go test ./...
+	go test -race ./...
 	@echo "check: ok"
+
+# ========== Build ==========
+
+.PHONY: build
+build: ## Build the command: bin/tally
+	go build -o bin/tally ./cmd/tally
 
 # ========== Commit chain ==========
 

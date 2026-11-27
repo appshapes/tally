@@ -312,7 +312,8 @@ func TestOnlyTheNewestIDsAreKept(t *testing.T) {
 	res := read(t, path, nil)
 	wantModels(t, res, map[string]Counts{fable: one(MaxLastIDs + 6)})
 	ids := res.Files[path].LastIDs
-	if len(ids) != MaxLastIDs || ids[0] != "msg_Ag" || ids[MaxLastIDs-1] != "msg_Cr" {
+	// 14 ids were written, msg_Aa to msg_An: the last 8 are kept.
+	if len(ids) != MaxLastIDs || ids[0] != "msg_Ag" || ids[MaxLastIDs-1] != "msg_An" {
 		t.Fatalf("%d ids, from %s to %s", len(ids), ids[0], ids[len(ids)-1])
 	}
 }
@@ -549,5 +550,60 @@ func TestSubagentFileThatCannotBeUsedIsLeftOut(t *testing.T) {
 	wantModels(t, third, map[string]Counts{haiku: one(1)})
 	if want := []string{link, folder}; !reflect.DeepEqual(third.LeftOut, want) {
 		t.Fatalf("left out %v, want %v", third.LeftOut, want)
+	}
+}
+
+// A subagents folder that cannot be listed is left out and named, and the
+// transcript is counted. Its files are read when the folder can be listed.
+func TestSubagentsFolderThatCannotBeListedIsLeftOut(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root lists a folder of mode 000")
+	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, "t.jsonl")
+	write(t, path, call("msg_a", fable))
+	sub := filepath.Join(dir, "t", "subagents")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(sub, "agent-a.jsonl"), call("msg_s", haiku))
+	if err := os.Chmod(sub, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
+
+	first := read(t, path, nil)
+	wantModels(t, first, map[string]Counts{fable: one(1)})
+	if want := []string{sub}; !reflect.DeepEqual(first.LeftOut, want) {
+		t.Fatalf("left out %v, want %v", first.LeftOut, want)
+	}
+
+	if err := os.Chmod(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	second := read(t, path, first.Files)
+	wantModels(t, second, map[string]Counts{haiku: one(1)})
+	if second.LeftOut != nil {
+		t.Fatalf("left out %v, want none", second.LeftOut)
+	}
+}
+
+// Ends gives each file's size as its offset, and no id.
+func TestEndsIsEachFilesSize(t *testing.T) {
+	path := filepath.Join("testdata", "with-subagents.jsonl")
+	dir := filepath.Join("testdata", "with-subagents", "subagents")
+	ends := Ends(path)
+	for _, p := range []string{path, filepath.Join(dir, "agent-a1.jsonl"), filepath.Join(dir, "agent-b2.jsonl")} {
+		if got, want := ends[p], (FileState{Offset: size(t, p)}); !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: %+v, want %+v", p, got, want)
+		}
+	}
+	if len(ends) != 3 {
+		t.Fatalf("%d files, want 3: %v", len(ends), ends)
+	}
+	// A read from the ends counts nothing.
+	wantModels(t, read(t, path, ends), map[string]Counts{})
+	if got := Ends(filepath.Join(t.TempDir(), "none.jsonl")); len(got) != 0 {
+		t.Fatalf("a transcript that is not there: %v", got)
 	}
 }

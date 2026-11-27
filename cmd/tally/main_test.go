@@ -1,0 +1,494 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json/v2"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/appshapes/tally/internal/reader"
+	"github.com/appshapes/tally/internal/state"
+)
+
+const fable = "claude-fable-5-2"
+
+var t0 = time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+
+// TestMain makes the test program stand in for brigade: a test puts a
+// link to it named `brigade` on its PATH. As brigade it answers
+// `work-item show <number> --json` by the number:
+//
+//	404  the board has no such work item (exit 6, as brigade 0.61.0)
+//	500  an answer that is no JSON
+//	503  an error that is not "not_found"
+//	900  no answer for thirty seconds
+//	else the work item, with the id `id-<number>`
+//
+// It writes the names of its environment variables to $HOME/brigade-env.
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) != "brigade" {
+		os.Exit(m.Run())
+	}
+	var names []string
+	for _, kv := range os.Environ() {
+		names = append(names, strings.SplitN(kv, "=", 2)[0])
+	}
+	sort.Strings(names)
+	_ = os.WriteFile(filepath.Join(os.Getenv("HOME"), "brigade-env"), []byte(strings.Join(names, " ")), 0o600)
+	if len(os.Args) != 5 || os.Args[1] != "work-item" || os.Args[2] != "show" || os.Args[4] != "--json" {
+		fmt.Println("the stand-in was called with", os.Args[1:])
+		os.Exit(3)
+	}
+	switch number := os.Args[3]; number {
+	case "404":
+		fmt.Println(`{"ok":false,"protocol_version":"1","error":{"code":"not_found","message":"the board has no work item 404"}}`)
+		os.Exit(6)
+	case "500":
+		fmt.Println("this is no JSON")
+	case "503":
+		fmt.Println(`{"ok":false,"protocol_version":"1","error":{"code":"config","message":"brigade work-item needs a Brigade session"}}`)
+		os.Exit(4)
+	case "900":
+		time.Sleep(30 * time.Second)
+	default:
+		fmt.Printf(`{"ok":true,"protocol_version":"1","result":{"verb":"show","item":{"id":"id-%s","number":%s,"closed":true}}}`+"\n", number, number)
+	}
+	os.Exit(0)
+}
+
+// world is one machine for a test: a home, a session and a clock.
+type world struct {
+	t    *testing.T
+	home string
+	env  map[string]string
+	now  time.Time
+}
+
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	home := t.TempDir()
+	return &world{t: t, home: home, now: t0, env: map[string]string{
+		"HOME": home, "PATH": filepath.Join(home, "empty"), sessionVariable: "s-1",
+		"CLAUDE_PID": "4242", "SECRET_TOKEN": "never passed on",
+	}}
+}
+
+// withBrigade puts the stand-in for brigade on the world's PATH.
+func (w *world) withBrigade() *world {
+	w.t.Helper()
+	self, err := os.Executable()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	bin := filepath.Join(w.home, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+	if err := os.Symlink(self, filepath.Join(bin, "brigade")); err != nil {
+		w.t.Fatal(err)
+	}
+	w.env["PATH"] = bin
+	return w
+}
+
+// tally runs the command and gives its exit code and what it printed.
+func (w *world) tally(args ...string) (code int, stdout, stderr string) {
+	w.t.Helper()
+	var out, errOut bytes.Buffer
+	code = run(args, func(name string) string { return w.env[name] }, &out, &errOut, func() time.Time { return w.now })
+	return code, out.String(), errOut.String()
+}
+
+// ok runs the command, which must exit 0, and gives its stdout.
+func (w *world) ok(args ...string) string {
+	w.t.Helper()
+	code, stdout, stderr := w.tally(args...)
+	if code != 0 {
+		w.t.Fatalf("tally %v: exit %d, stderr %q", args, code, stderr)
+	}
+	return stdout
+}
+
+func (w *world) dir() state.Dir {
+	w.t.Helper()
+	d, err := state.In(w.home)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return d
+}
+
+func (w *world) session() *state.Session {
+	w.t.Helper()
+	s, err := w.dir().Load("s-1")
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return s
+}
+
+// hook stands in for a hook of step 3: it reads, then applies a turn rule.
+func (w *world) hook(transcript string, rule func(*state.Session)) {
+	w.t.Helper()
+	if err := w.dir().Update("s-1", func(s *state.Session, isNew bool) error {
+		if isNew {
+			s.Baseline(transcript)
+		} else if _, err := s.Read(transcript); err != nil {
+			return err
+		}
+		rule(s)
+		return nil
+	}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func call(id string) string {
+	return `{"type":"assistant","timestamp":"2026-11-27T12:00:00.000Z","message":{"id":"` + id + `","model":"` + fable +
+		`","usage":{"input_tokens":1000,"output_tokens":1}}}` + "\n"
+}
+
+func appendTo(t *testing.T, path, body string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// `on 346 349`, then `off 346`, leaves 349. With no brigade on PATH a
+// number is taken, with no id and no line on stderr.
+func TestOnThenOffLeavesTheRest(t *testing.T) {
+	w := newWorld(t)
+	code, stdout, stderr := w.tally("on", "346", "349")
+	if code != 0 || stdout != "on: 346, 349\n" || stderr != "" {
+		t.Fatalf("on: exit %d, %q, %q", code, stdout, stderr)
+	}
+	if got := w.ok("off", "346"); got != "on: 349\n" {
+		t.Fatalf("off 346 printed %q", got)
+	}
+	s := w.session()
+	if len(s.On) != 1 || s.On[0] != (state.WorkItem{Number: 349}) {
+		t.Fatalf("on %+v", s.On)
+	}
+	// A number that is on stays one time; off with no number empties the set.
+	if got := w.ok("on", "349", "12", "12"); got != "on: 349, 12\n" {
+		t.Fatalf("on 349 12 12 printed %q", got)
+	}
+	if got := w.ok("off"); got != "on: nothing\n" {
+		t.Fatalf("off printed %q", got)
+	}
+}
+
+// A number that brigade does not know is refused with exit 2. An unknown
+// number among several refuses the whole command.
+func TestNumberThatBrigadeDoesNotKnowIsRefused(t *testing.T) {
+	w := newWorld(t).withBrigade()
+	if got := w.ok("on", "346"); got != "on: 346\n" {
+		t.Fatalf("on 346 printed %q", got)
+	}
+	code, stdout, stderr := w.tally("on", "349", "404", "350")
+	if code != 2 || stdout != "" || !strings.Contains(stderr, "the board has no work item 404") {
+		t.Fatalf("exit %d, %q, %q", code, stdout, stderr)
+	}
+	s := w.session()
+	if len(s.On) != 1 || s.On[0] != (state.WorkItem{Number: 346, ID: "id-346"}) {
+		t.Fatalf("on %+v, want 346 alone, with its id", s.On)
+	}
+	// A brigade in a PATH entry that is no absolute path is not run: the
+	// number is taken as with no brigade.
+	relative := newWorld(t)
+	relative.env["PATH"] = "bin"
+	if err := os.Mkdir(filepath.Join(relative.home, "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	self, _ := os.Executable()
+	if err := os.Symlink(self, filepath.Join(relative.home, "bin", "brigade")); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(relative.home)
+	if code, stdout, stderr := relative.tally("on", "404"); code != 0 || stdout != "on: 404\n" || stderr != "" {
+		t.Fatalf("with brigade in a relative PATH entry: exit %d, %q, %q", code, stdout, stderr)
+	}
+	// The child got the four variables Tally passes on, of those that are set.
+	env, err := os.ReadFile(filepath.Join(w.home, "brigade-env"))
+	if err != nil || string(env) != "CLAUDE_PID HOME PATH" {
+		t.Fatalf("brigade's environment: %q, %v", env, err)
+	}
+}
+
+// A brigade that times out, or answers no JSON, lets the number in with
+// an empty id and a line on stderr. So does one that fails another way.
+func TestBrigadeThatGivesNoAnswerLetsTheNumberIn(t *testing.T) {
+	if brigadeWait != 10*time.Second {
+		t.Fatalf("the wait for brigade is %v, want ten seconds", brigadeWait)
+	}
+	// The stand-in for 900 lives ten times longer than the wait and than the
+	// bound below, so the test fails when the wait does not end it.
+	brigadeWait = 2 * time.Second
+	defer func() { brigadeWait = 10 * time.Second }()
+	w := newWorld(t).withBrigade()
+	start := time.Now()
+	code, stdout, stderr := w.tally("on", "500", "900", "503", "7")
+	if code != 0 || stdout != "on: 500, 900, 503, 7\n" {
+		t.Fatalf("exit %d, %q, %q", code, stdout, stderr)
+	}
+	if time.Since(start) > 12*time.Second {
+		t.Fatalf("the command waited %v for a brigade that does not answer", time.Since(start))
+	}
+	for _, n := range []string{"500", "900", "503"} {
+		if !strings.Contains(stderr, "brigade gave no answer for work item "+n+";") {
+			t.Fatalf("no line for %s in %q", n, stderr)
+		}
+	}
+	if strings.Count(stderr, "\n") != 3 {
+		t.Fatalf("stderr has other lines: %q", stderr)
+	}
+	want := []state.WorkItem{{Number: 500}, {Number: 900}, {Number: 503}, {Number: 7, ID: "id-7"}}
+	if s := w.session(); fmt.Sprint(s.On) != fmt.Sprint(want) {
+		t.Fatalf("on %+v, want %+v", s.On, want)
+	}
+}
+
+// `tally` outside a session prints `tally: not inside a session` and
+// exits 2. `tally report` needs no session.
+func TestOutsideASession(t *testing.T) {
+	w := newWorld(t)
+	delete(w.env, sessionVariable)
+	for _, args := range [][]string{{}, {"--json"}, {"on", "346"}, {"off"}} {
+		code, stdout, stderr := w.tally(args...)
+		if code != 2 || stdout != "" || stderr != "tally: not inside a session\n" {
+			t.Fatalf("tally %v: exit %d, %q, %q", args, code, stdout, stderr)
+		}
+	}
+	if got := w.ok("report"); got != lastLine+"\n" {
+		t.Fatalf("report printed %q", got)
+	}
+	if _, err := os.Stat(filepath.Join(w.home, ".local")); !os.IsNotExist(err) {
+		t.Fatalf("a command that changes nothing made a directory: %v", err)
+	}
+	delete(w.env, "HOME")
+	if code, _, stderr := w.tally("report"); code != 1 || stderr != "tally: HOME is not set\n" {
+		t.Fatalf("with no HOME: exit %d, %q", code, stderr)
+	}
+}
+
+// A file that a command made is marked unread; the first hook rule that
+// sees it sets the offsets to the files' sizes and removes the mark, and
+// nothing of the transcript before that is counted.
+func TestFileThatACommandMadeIsUnread(t *testing.T) {
+	w := newWorld(t)
+	transcript := filepath.Join(w.home, "t.jsonl")
+	appendTo(t, transcript, call("msg_before"))
+	w.ok("on", "346")
+	if s := w.session(); !s.Unread || s.TranscriptPath != "" || len(s.Files) != 0 {
+		t.Fatalf("after on: %+v", s)
+	}
+	// A second command settles nothing: there is no path, and the mark stays.
+	w.ok("on", "349")
+	if s := w.session(); !s.Unread || len(s.Sums) != 0 {
+		t.Fatalf("after a second on: %+v", s)
+	}
+
+	w.hook(transcript, func(s *state.Session) { s.Prompt(w.now) })
+	fi, _ := os.Stat(transcript)
+	if s := w.session(); s.Unread || s.TranscriptPath != transcript || s.Files[transcript].Offset != fi.Size() || len(s.Sums) != 0 {
+		t.Fatalf("after the first hook: %+v", s)
+	}
+	appendTo(t, transcript, call("msg_after"))
+	w.now = t0.Add(60 * time.Second)
+	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil) })
+	s := w.session()
+	if got := s.Sums["346"].Models[fable]; got.Calls != 1 || got.Input != 500 || s.Sums["346"].Seconds != 30 {
+		t.Fatalf("346 has %+v and %d seconds, want one call, input 500, 30 seconds", got, s.Sums["346"].Seconds)
+	}
+}
+
+// `off 346` and `on 349` in the third minute of an open turn: 346 has the
+// seconds and the tokens up to the command, 349 what comes after.
+func TestOnAndOffSettleFirst(t *testing.T) {
+	w := newWorld(t)
+	transcript := filepath.Join(w.home, "t.jsonl")
+	w.hook(transcript, func(s *state.Session) { s.SetOn([]state.WorkItem{{Number: 346}}); s.Prompt(w.now) })
+
+	appendTo(t, transcript, call("msg_for_346"))
+	w.now = t0.Add(180 * time.Second)
+	if got := w.ok("off", "346"); got != "on: nothing\n" {
+		t.Fatalf("off 346 printed %q", got)
+	}
+	if got := w.ok("on", "349"); got != "on: 349\n" {
+		t.Fatalf("on 349 printed %q", got)
+	}
+	s := w.session()
+	if got := s.Sums["346"]; got.Seconds != 180 || got.Models[fable].Input != 1000 || got.Models[fable].Calls != 1 {
+		t.Fatalf("346 after the commands: %+v", got)
+	}
+	if s.Turn == nil || !s.Turn.StartedAt.Equal(w.now) {
+		t.Fatalf("the turn: %+v", s.Turn)
+	}
+
+	appendTo(t, transcript, call("msg_for_349_a")+call("msg_for_349_b"))
+	w.now = t0.Add(240 * time.Second)
+	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil) })
+	s = w.session()
+	if got := s.Sums["346"]; got.Seconds != 180 || got.Models[fable].Input != 1000 {
+		t.Fatalf("346 at the end: %+v", got)
+	}
+	if got := s.Sums["349"]; got.Seconds != 60 || got.Models[fable].Input != 2000 || got.Models[fable].Calls != 2 {
+		t.Fatalf("349 at the end: %+v", got)
+	}
+	// Nothing went to "no work item" between the two commands.
+	if got := s.Sums[state.NoWorkItem]; got != nil && (got.Seconds != 0 || len(got.Models) != 0) {
+		t.Fatalf("no work item: %+v", got)
+	}
+
+	// A command whose reading fails changes nothing, and exits 1.
+	if err := os.Remove(transcript); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(transcript, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := w.tally("off"); code != 1 || stdout != "" || !strings.HasPrefix(stderr, "tally: ") {
+		t.Fatalf("off with a transcript that is a directory: exit %d, %q, %q", code, stdout, stderr)
+	}
+	if s := w.session(); len(s.On) != 1 {
+		t.Fatalf("on %+v after a command that failed", s.On)
+	}
+}
+
+// A session file of another "v" is never written over, and `tally report`
+// leaves it out with exit 0.
+func TestFileOfAnotherVersion(t *testing.T) {
+	w := newWorld(t)
+	w.ok("on", "346")
+	other := *w
+	other.env = map[string]string{"HOME": w.home, "PATH": w.env["PATH"], sessionVariable: "s-2"}
+	other.ok("on", "349")
+	path := filepath.Join(w.home, ".local", "state", "tally", "sessions", state.Key("s-2")+".json")
+	body := `{"v":2,"session_id":"s-2","sums":{"349":{"seconds":6000,"models":{}}}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"on", "350"}, {"off"}, {}} {
+		if code, stdout, stderr := other.tally(args...); code != 1 || stdout != "" || stderr != "tally: not a session file of this version\n" {
+			t.Fatalf("tally %v: exit %d, %q, %q", args, code, stdout, stderr)
+		}
+	}
+	if data, _ := os.ReadFile(path); string(data) != body {
+		t.Fatalf("the file was written over: %s", data)
+	}
+	code, stdout, stderr := w.tally("report")
+	if code != 0 || stdout != lastLine+"\n" {
+		t.Fatalf("report: exit %d, %q", code, stdout)
+	}
+	if want := "tally: left out " + state.Key("s-2") + ".json: it is no session file of this version\n"; stderr != want {
+		t.Fatalf("report's stderr %q, want %q", stderr, want)
+	}
+}
+
+// What `tally` and `tally report` print, as text and as JSON.
+func TestWhatTheCommandsPrint(t *testing.T) {
+	w := newWorld(t)
+	if got := w.ok(); got != "on: nothing\n"+lastLine+"\n" {
+		t.Fatalf("tally with no file printed %q", got)
+	}
+	if got := w.ok("--json"); got != `{"session_id":"s-1","on":[],"sums":{}}`+"\n" {
+		t.Fatalf("tally --json with no file printed %q", got)
+	}
+	if err := w.dir().Update("s-1", func(s *state.Session, _ bool) error {
+		s.SetOn([]state.WorkItem{{Number: 346, ID: "id-346"}})
+		s.Sums = map[string]*state.Sum{
+			"346": {Seconds: 3900, Models: map[string]reader.Counts{
+				fable: {Calls: 3, Input: 10, Output: 200, CacheRead: 4000, CacheWrite5m: 20, CacheWrite1h: 25, CacheWriteUnsplit: 5},
+				"":    {Calls: 1234, FastCalls: 2, Input: 1234567},
+			}},
+			"99":             {Seconds: 59, Models: map[string]reader.Counts{}},
+			state.NoWorkItem: {Seconds: 300, Models: map[string]reader.Counts{"claude-haiku-5-5": {Calls: 1, Output: 7}}},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	text := "99: 0 min\n" +
+		"346 (on): 1 h 5 min\n" +
+		"  claude-fable-5-2: 3 calls, input 10, output 200, cache read 4,000, cache write 50\n" +
+		"  model not given: 1,234 calls, fast calls 2, input 1,234,567, output 0, cache read 0, cache write 0\n" +
+		"no work item: 5 min\n" +
+		"  claude-haiku-5-5: 1 calls, input 0, output 7, cache read 0, cache write 0\n" +
+		lastLine + "\n"
+	if got := w.ok(); got != "on: 346\n"+text {
+		t.Fatalf("tally printed:\n%s\nwant:\non: 346\n%s", got, text)
+	}
+	if got := w.ok("report"); got != strings.Replace(text, " (on)", "", 1) {
+		t.Fatalf("report printed:\n%s", got)
+	}
+	if got := w.ok("report", "99"); got != "99: 0 min\n"+lastLine+"\n" {
+		t.Fatalf("report 99 printed %q", got)
+	}
+	if got := w.ok("report", "7"); got != "7: nothing counted\n"+lastLine+"\n" {
+		t.Fatalf("report 7 printed %q", got)
+	}
+
+	var status struct {
+		SessionID string                `json:"session_id"`
+		On        []state.WorkItem      `json:"on"`
+		Sums      map[string]*state.Sum `json:"sums"`
+	}
+	out := w.ok("--json")
+	if err := json.Unmarshal([]byte(out), &status); err != nil || strings.Contains(out, "counted from") {
+		t.Fatalf("tally --json: %v, %q", err, out)
+	}
+	if status.SessionID != "s-1" || len(status.On) != 1 || status.On[0].ID != "id-346" || status.Sums["346"].Models[fable].CacheWrite1h != 25 || len(status.Sums) != 3 {
+		t.Fatalf("tally --json: %+v", status)
+	}
+	if got := w.ok("report", "99", "--json"); got != `{"sums":{"99":{"seconds":59,"models":{}}}}`+"\n" {
+		t.Fatalf("report 99 --json printed %q", got)
+	}
+	if got := w.ok("report", "--json", "7"); got != `{"sums":{}}`+"\n" {
+		t.Fatalf("report 7 --json printed %q", got)
+	}
+
+	// A second session of this machine adds to the report, and not to tally.
+	other := *w
+	other.env = map[string]string{"HOME": w.home, "PATH": w.env["PATH"], sessionVariable: "s-2"}
+	if err := other.dir().Update("s-2", func(s *state.Session, _ bool) error {
+		s.Sums = map[string]*state.Sum{"99": {Seconds: 61, Models: map[string]reader.Counts{fable: {Calls: 1}}}}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.ok("report", "99"); got != "99: 2 min\n  claude-fable-5-2: 1 calls, input 0, output 0, cache read 0, cache write 0\n"+lastLine+"\n" {
+		t.Fatalf("report 99 with two sessions printed %q", got)
+	}
+}
+
+// A command that is not one of Tally's is a usage error: exit 2, the
+// usage on stderr, nothing on stdout, nothing changed.
+func TestUsageErrors(t *testing.T) {
+	w := newWorld(t)
+	for _, args := range [][]string{
+		{"on"}, {"on", "abc"}, {"on", "0"}, {"on", "-3"}, {"on", "+3"}, {"on", "3.5"}, {"on", "346", "--json"},
+		{"off", "abc"}, {"off", "--json"}, {"report", "1", "2"}, {"report", "abc"}, {"status"}, {"hook", "Stop"},
+		{"--help"}, {"346"},
+	} {
+		code, stdout, stderr := w.tally(args...)
+		if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "usage:") {
+			t.Fatalf("tally %v: exit %d, %q, %q", args, code, stdout, stderr)
+		}
+	}
+	if s := w.session(); s != nil {
+		t.Fatalf("a usage error made a session file: %+v", s)
+	}
+}

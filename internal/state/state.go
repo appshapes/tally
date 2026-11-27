@@ -1,0 +1,388 @@
+// Package state keeps what Tally counted for one session: the work items
+// the session is on, the open turn, the sums by work item and where the
+// reader stopped in each file. One file holds one session,
+// `$HOME/.local/state/tally/sessions/<key>.json`.
+//
+// The file is private (mode 0600 in a directory of mode 0700), written
+// whole and atomically, and changed only under the session's lock, because
+// a hook and a command can run at once. No symlink is followed and no file
+// over MaxFileBytes is read. The private write and the capped read come
+// from Brigade's removed build (appshapes/brigade at 57b659c8,
+// internal/adapterkit and internal/harness/usage).
+package state
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/appshapes/tally/internal/reader"
+)
+
+// Version is the "v" of a session file this build reads and writes.
+const Version = 1
+
+// MaxFileBytes caps a session file. A file in the state costs up to
+// reader.MaxLastIDs ids, so a session with thousands of subagent files
+// stays under it.
+const MaxFileBytes = 8 << 20
+
+// LockWait is how long a writer waits for a session's lock. A hook has ten
+// seconds in all.
+const LockWait = 5 * time.Second
+
+// lockRetry is how often a waiting writer tries the lock again.
+const lockRetry = 5 * time.Millisecond
+
+// lockWait is LockWait, as a variable for the tests.
+var lockWait = LockWait
+
+// The errors of this package. Their text names no path.
+var (
+	// ErrNoHome: HOME is not set, so Tally has no place for its files.
+	ErrNoHome = errors.New("HOME is not set")
+	// ErrNotPrivate: a symbolic link or a file is in the place of one of
+	// Tally's directories, or a symbolic link in the place of a file.
+	ErrNotPrivate = errors.New("a symbolic link or a file is in the place of Tally's own")
+	// ErrNotASession: the file is no session file of this build: no JSON,
+	// another "v", another session than its name, or over the cap.
+	ErrNotASession = errors.New("not a session file of this version")
+	// ErrLocked: another process held the session's lock for LockWait.
+	ErrLocked = errors.New("timed out waiting for the session's lock")
+)
+
+// WorkItem is one work item a session is on.
+type WorkItem struct {
+	Number int64 `json:"number"`
+	// ID is the work item's id on the board, or empty when Brigade did not
+	// give one.
+	ID string `json:"id"`
+}
+
+// Turn is the open turn of a session.
+type Turn struct {
+	StartedAt time.Time `json:"started_at"`
+	// Waiting is true after a Stop that came while a subagent still worked:
+	// the session never stopped working, so the turn stays open.
+	Waiting bool `json:"waiting"`
+}
+
+// Sum is what a session added to one work item.
+type Sum struct {
+	Seconds int64                    `json:"seconds"`
+	Models  map[string]reader.Counts `json:"models"`
+}
+
+// Session is one session's file.
+type Session struct {
+	V         int    `json:"v"`
+	SessionID string `json:"session_id"`
+	// Unread marks a file that a command made. A command has no transcript
+	// path, so the first hook that sees the mark sets each file's offset
+	// to its size, and nothing before that is counted.
+	Unread bool `json:"unread,omitzero"`
+	// TranscriptPath is the transcript a hook was handed.
+	TranscriptPath string                      `json:"transcript_path,omitzero"`
+	Files          map[string]reader.FileState `json:"files"`
+	On             []WorkItem                  `json:"on"`
+	Turn           *Turn                       `json:"turn,omitzero"`
+	// LastRecordAt is the newest timestamp of any record read so far.
+	LastRecordAt time.Time `json:"last_record_at,omitzero"`
+	// Sums has what was added to each work item, by its number. The key ""
+	// is "no work item".
+	Sums map[string]*Sum `json:"sums"`
+}
+
+// Dir is Tally's data directory.
+type Dir struct{ root string }
+
+// In gives the data directory under a home directory. It makes nothing.
+func In(home string) (Dir, error) {
+	if home == "" {
+		return Dir{}, ErrNoHome
+	}
+	return Dir{root: filepath.Join(home, ".local", "state", "tally")}, nil
+}
+
+func (d Dir) sessions() string { return filepath.Join(d.root, "sessions") }
+
+// Key is the name of a session's file, without its ending: the first 32
+// hex digits of the SHA-256 of the session id.
+func Key(sessionID string) string {
+	sum := sha256.Sum256([]byte(sessionID))
+	return hex.EncodeToString(sum[:])[:32]
+}
+
+func (d Dir) path(sessionID string) string {
+	return filepath.Join(d.sessions(), Key(sessionID)+".json")
+}
+
+// ensure makes the directories `tally` and `sessions` with mode 0700. A
+// parent it has to make is made 0700 too; one that is there is left as it
+// is. A symbolic link or a file in the place of `tally` or `sessions` is
+// refused, and one of them with another mode is set to 0700.
+func (d Dir) ensure() error {
+	if err := os.MkdirAll(filepath.Dir(d.root), 0o700); err != nil {
+		return fmt.Errorf("make the parent of Tally's directory: %w", bare(err))
+	}
+	for _, dir := range []string{d.root, d.sessions()} {
+		if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("make one of Tally's directories: %w", bare(err))
+		}
+		fi, err := os.Lstat(dir)
+		if err != nil {
+			return fmt.Errorf("look at one of Tally's directories: %w", bare(err))
+		}
+		if !fi.IsDir() {
+			return ErrNotPrivate
+		}
+		if fi.Mode().Perm() != 0o700 {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				return fmt.Errorf("make one of Tally's directories private: %w", bare(err))
+			}
+		}
+	}
+	return nil
+}
+
+// check refuses a symbolic link or a file in the place of `tally` or
+// `sessions`. It makes nothing: a directory that is not there is no fault.
+func (d Dir) check() error {
+	for _, dir := range []string{d.root, d.sessions()} {
+		fi, err := os.Lstat(dir)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil
+		case err != nil:
+			return fmt.Errorf("look at one of Tally's directories: %w", bare(err))
+		case !fi.IsDir():
+			return ErrNotPrivate
+		}
+	}
+	return nil
+}
+
+// Load reads a session's file. It gives nil and no error when there is
+// none. It takes no lock: a file is written whole, so a reader sees one
+// writer's file or the one before.
+func (d Dir) Load(sessionID string) (*Session, error) {
+	if err := d.check(); err != nil {
+		return nil, err
+	}
+	s, err := readSession(d.path(sessionID))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case s.SessionID != sessionID:
+		return nil, ErrNotASession
+	}
+	return s, nil
+}
+
+// Update changes a session's file under the session's lock: it reads the
+// file, or makes a new session when there is none, calls change, and
+// writes the file. isNew tells change that the session has no file yet.
+// When change gives an error, or the file is no session file, nothing is
+// written.
+func (d Dir) Update(sessionID string, change func(s *Session, isNew bool) error) error {
+	if sessionID == "" {
+		return errors.New("a session file names its session")
+	}
+	if err := d.ensure(); err != nil {
+		return err
+	}
+	unlock, err := lock(filepath.Join(d.sessions(), Key(sessionID)+".lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s, err := d.Load(sessionID)
+	if err != nil {
+		return err
+	}
+	isNew := s == nil
+	if isNew {
+		s = &Session{V: Version, SessionID: sessionID}
+	}
+	if err := change(s, isNew); err != nil {
+		return err
+	}
+	return writeSession(d.path(sessionID), s)
+}
+
+// All reads every session file of the directory, in the order of their
+// names. A file that cannot be read, or that is no session file, is left
+// out and named in leftOut, by its name with no path.
+func (d Dir) All() (sessions []*Session, leftOut []string, err error) {
+	if err := d.check(); err != nil {
+		return nil, nil, err
+	}
+	entries, err := os.ReadDir(d.sessions())
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, nil, nil
+	case err != nil:
+		return nil, nil, fmt.Errorf("list Tally's sessions: %w", bare(err))
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".json") || strings.HasPrefix(name, ".") {
+			continue
+		}
+		s, err := readSession(filepath.Join(d.sessions(), name))
+		if err != nil || Key(s.SessionID)+".json" != name {
+			leftOut = append(leftOut, name)
+			continue
+		}
+		sessions = append(sessions, s)
+	}
+	return sessions, leftOut, nil
+}
+
+// readSession reads one session file: a regular file, no symlink, of at
+// most MaxFileBytes, that holds a session of this version.
+func readSession(path string) (*Session, error) {
+	// O_NOFOLLOW refuses a symlink in the file's place. O_NONBLOCK makes
+	// the open of a FIFO return at once.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, fs.ErrNotExist
+	case errors.Is(err, syscall.ELOOP):
+		return nil, ErrNotPrivate
+	case err != nil:
+		return nil, fmt.Errorf("open a session file: %w", bare(err))
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("look at a session file: %w", bare(err))
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, ErrNotPrivate
+	}
+	if fi.Size() > MaxFileBytes {
+		return nil, ErrNotASession
+	}
+	data, err := io.ReadAll(io.LimitReader(f, MaxFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read a session file: %w", bare(err))
+	}
+	if len(data) > MaxFileBytes {
+		return nil, ErrNotASession
+	}
+	var s Session
+	if err := json.Unmarshal(data, &s); err != nil || s.V != Version || s.SessionID == "" {
+		return nil, ErrNotASession
+	}
+	return &s, nil
+}
+
+// writeSession writes a session file whole and atomically, with mode 0600:
+// a temporary file in the same directory, the write, a sync, a rename over
+// the file, and a sync of the directory. A reader never sees a part of it,
+// and a symbolic link in the file's place is replaced, not followed.
+func writeSession(path string, s *Session) error {
+	if s.Files == nil {
+		s.Files = map[string]reader.FileState{}
+	}
+	if s.On == nil {
+		s.On = []WorkItem{}
+	}
+	if s.Sums == nil {
+		s.Sums = map[string]*Sum{}
+	}
+	data, err := json.Marshal(s, json.Deterministic(true))
+	if err != nil {
+		return fmt.Errorf("write a session file: %w", err)
+	}
+	if len(data)+1 > MaxFileBytes {
+		return errors.New("the session file would be over its cap")
+	}
+	dir := filepath.Dir(path)
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-")
+	if err != nil {
+		return fmt.Errorf("write a session file: %w", bare(err))
+	}
+	tmp := f.Name()
+	fail := func(err error) error {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write a session file: %w", err)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		return fail(bare(err))
+	}
+	if _, err := f.Write(append(data, '\n')); err != nil {
+		return fail(bare(err))
+	}
+	if err := f.Sync(); err != nil {
+		return fail(bare(err))
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write a session file: %w", bare(err))
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write a session file: %w", bare(err))
+	}
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+
+// lock takes the session's lock: an exclusive flock on a file beside the
+// session file, which is never renamed over. It tries every few
+// milliseconds for lockWait, then gives ErrLocked. The lock is given back
+// by unlock, or when the process ends. The lock file stays.
+func lock(path string) (unlock func(), err error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, ErrNotPrivate
+		}
+		return nil, fmt.Errorf("open the session's lock: %w", bare(err))
+	}
+	deadline := time.Now().Add(lockWait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() {
+				_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+				_ = f.Close()
+			}, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
+			_ = f.Close()
+			return nil, fmt.Errorf("take the session's lock: %w", err)
+		}
+		if !time.Now().Before(deadline) {
+			_ = f.Close()
+			return nil, ErrLocked
+		}
+		time.Sleep(lockRetry)
+	}
+}
+
+// bare gives the cause of a file error without the path that the os
+// package puts before it: an error of this package names no path.
+func bare(err error) error {
+	if cause := errors.Unwrap(err); cause != nil {
+		return cause
+	}
+	return err
+}
