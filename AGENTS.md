@@ -7,4 +7,5 @@
 2. [Invariants: what Tally is, what it reads, what it never does](docs/agent/repository/invariants.md)
 3. [Gates: what runs before a push](docs/agent/repository/gates.md)
 
-Then read [the plan](.context/plans/tally-plan.md) and work its next step, and no other. Nothing is built yet.
+Then read [the plan](.context/plans/tally-plan.md) and work its next step, and no other.
+[The execution log](.context/plans/tally-execution-log.md) says which steps are done; nothing is released yet.

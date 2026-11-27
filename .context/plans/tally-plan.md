@@ -70,6 +70,16 @@ Seen on 2.1.332. One line is one JSON record.
   `ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`. It also has `speed` (`standard` or `fast`).
 - A record whose `message.model` is `<synthetic>` is an error text, not a call. It is not counted.
 - Every record has a `timestamp`.
+- `cache_creation` was in every usage seen (1,714 of 1,714). Another Claude Code may leave it out; the kind of
+  a cache write is then not known.
+- The transcript does not exist at a session's first `SessionStart` and first `UserPromptSubmit`: Claude Code
+  creates it after the prompt hook. And a new prompt is not yet in the transcript when its `UserPromptSubmit`
+  hook runs (20 of 20 resumed turns in E1).
+- At a session's end Claude Code appends a record of type `cost-state`: `totalCostUSD`, and under `modelUsage`,
+  for each model, `inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheCreationEphemeral5mInputTokens`,
+  `cacheCreationEphemeral1hInputTokens`, `thinkingTokens`, `webSearchRequests` and `costUSD`. Models that only
+  subagents used are in it. Not documented. Tally does not read it in the first version; step 3 checks its
+  own sums against it.
 
 ### What Brigade gives
 
@@ -101,16 +111,19 @@ a command can run at once. No symlink is followed and no file over 1 MiB is read
   "files": { "<path>": { "offset": 0, "last_ids": ["msg_…"] } },
   "on": [ { "number": 346, "id": "<the work item's id, or empty>" } ],
   "turn": { "started_at": "2026-11-27T12:00:00Z", "waiting": false },
+  "last_record_at": "2026-11-27T12:03:10Z",
   "sums": {
     "346": { "seconds": 120, "models": { "claude-fable-5-2": { "calls": 3, "input": 10, "output": 200,
-             "cache_read": 4000, "cache_write_5m": 0, "cache_write_1h": 50, "fast_calls": 0 } } },
+             "cache_read": 4000, "cache_write_5m": 0, "cache_write_1h": 50, "cache_write_unsplit": 0,
+             "fast_calls": 0 } } },
     "": { "seconds": 0, "models": {} }
   }
 }
 ```
 
-The key `""` of `sums` is "no work item": what a session spent with no work item on. A session's file is never
-removed for its age.
+The key `""` of `sums` is "no work item": what a session spent with no work item on. The key `""` of `models`
+is "model not given". `last_record_at` is the newest `timestamp` of any record read so far. A session's file is
+never removed for its age.
 
 ### The hooks
 
@@ -121,7 +134,7 @@ session's id is the input's `session_id`. A hook never calls `brigade`.
 | Hook | What `tally hook` does |
 | --- | --- |
 | `SessionStart` | Creates the session's file if there is none. For a file it creates, each offset is the file's size now: what was spent before Tally's first reading is no work item's. |
-| `UserPromptSubmit` | Reads. Then: with no turn open, opens one (`started_at` is now, `waiting` false). With a turn open and `waiting` true, leaves it open: the session never stopped working. With a turn open and `waiting` false (no `Stop` came: an interrupt), closes it at the time of the last record read, and opens a new one. |
+| `UserPromptSubmit` | Reads. Then: with no turn open, opens one (`started_at` is now, `waiting` false). With a turn open and `waiting` true, leaves it open: the session never stopped working. With a turn open and `waiting` false (no `Stop` came: an interrupt), closes it at `last_record_at` as it is after this reading, and opens a new one. |
 | `Stop` | Reads. Then: if the input's `background_tasks` has a task whose `type` is `subagent` and whose `status` is `running`, sets `waiting` true and leaves the turn open. Otherwise closes the turn at now. |
 | `SubagentStop` | Reads. |
 | `SessionEnd` | Reads. Then closes an open turn at now. |
@@ -156,7 +169,29 @@ calls can arrive after its parent's `Stop`.
 2. Add the counts to each work item in `on`, in equal shares. A share is the whole number division; the
    remainder goes to the first work item in `on`, so that the shares add up to the total. With nothing in
    `on`, add all of it to `""`.
-3. Save the new offsets.
+3. Save the new offsets, and `last_record_at` when a newer time was read.
+
+The rules of one record, settled on 2026-11-27 at the builder's questions:
+
+- **The counts.** `calls` is 1 for each record counted, and `fast_calls` is 1 when `usage.speed` is `fast`.
+  `input`, `output` and `cache_read` are `input_tokens`, `output_tokens` and `cache_read_input_tokens`; one that
+  is absent counts 0, and one that is negative or no whole number makes the record skipped.
+- **The two kinds of cache write.** With a `cache_creation` object whose two members are whole numbers that
+  are not negative, they are `cache_write_5m` and `cache_write_1h`, and `cache_creation_input_tokens` is not
+  used. Without such an object, `cache_creation_input_tokens` goes to `cache_write_unsplit`. No token is
+  dropped and no kind is guessed.
+- **The model.** A record whose `message.model` is absent or empty is counted under the model `""`.
+- **The time.** The reader returns the newest `timestamp` of any record it read in this call, of any type, in
+  the transcript or a subagent file, and no time when it read none. A record with no timestamp, or one that
+  does not parse, changes nothing.
+- **A file that shrank.** It is read from 0 and its `last_ids` are emptied.
+- **A line over the cap.** It is skipped once its newline is there. Until then the offset stays at its start,
+  and the reader never holds more than the cap in memory.
+- **What is no error.** A transcript that does not exist is an empty reading: nothing read, nothing changed.
+  That is every session's first prompt. A `subagents` folder that does not exist is no error either.
+- **What is an error.** A transcript that is no regular file or cannot be read: the reader returns the error
+  and no reading, and the caller changes nothing. A subagent file that is a symbolic link or no regular file
+  is left out. The saved offset of a file that is gone is kept as it is.
 
 **Closing a turn** is the time. `seconds` is the closing time minus `turn.started_at`, in whole seconds, and
 never less than 0. Add it to each work item in `on` by the same rule of shares, then clear `turn`.
@@ -216,9 +251,16 @@ and add the subagent files, the sums by model and the two kinds of cache write. 
 - A second read from the saved offsets returns nothing; after one more line is appended it returns that call.
 - A file shorter than its offset is read from the start.
 - A last line with no newline is not counted until its newline arrives.
+- A usage with no `cache_creation` object puts its cache write in `cache_write_unsplit`.
+- A record with no model is counted under `""`, and a call whose `speed` is `fast` adds to `fast_calls`.
+- A transcript that does not exist gives an empty reading and no error; one that is a directory gives an
+  error.
+- The time returned is the newest timestamp read, also when the newest record is not the last line.
+- A subagent file that is a symbolic link is left out.
 
-`make check` now also runs `go vet ./...` and `go test ./...`, and `.github/workflows/ci.yml` runs
-`make check`.
+`make check` now also runs `go vet ./...` and `go test ./...`. `.github/workflows/ci.yml` has one job, named
+`check`, on `ubuntu-latest`, with Go as `go.mod` names it, and it runs `make check`. The owner's reviewing
+session adds that job's name to a ruleset on `master` once it is green.
 
 ### Step 2. The state and the commands
 
@@ -254,6 +296,9 @@ without the hooks.
 - A turn that uses a subagent adds the subagent's calls. Check the sum against a count made by hand from the
   files.
 - With 346 and 349 on, a turn adds to both; after `off 346`, the next turn adds to 349 alone.
+- For a session that was started with Tally installed, never resumed, and then ended: Tally's counts for it,
+  added over its work items and by model, equal the `modelUsage` of the `cost-state` record at the end of its
+  transcript. Say in the report where they differ, if they do.
 - A turn that starts a subagent which runs for about fifteen seconds after its parent's `Stop`: the time
   added covers the subagent's run, and its calls are counted.
 - An interrupted turn is counted at the next prompt. Say in the report which hooks the Esc key fired.
@@ -295,7 +340,8 @@ spans), `internal/harness/watch/usage.go` (no watcher).
    readers for the first three (`internal/harness/watch/hostfacts_codex.go`, `hostfacts_muse.go`,
    `grokname.go` at 57b659c8); none was proven live for sums by work item.
 8. **A budget on a work item** (Brigade's work item 350).
-9. **A cost the harness states itself**: Claude Code gives one to a member's status line only.
+9. **A cost the harness states itself.** Claude Code writes one into the transcript at a session's end, in the
+   `cost-state` record (section 3), and gives one to a member's status line.
 
 ## 8. The owner's to decide
 
