@@ -77,9 +77,16 @@ Seen on 2.1.332. One line is one JSON record.
   hook runs (20 of 20 resumed turns in E1).
 - At a session's end Claude Code appends a record of type `cost-state`: `totalCostUSD`, and under `modelUsage`,
   for each model, `inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheCreationEphemeral5mInputTokens`,
-  `cacheCreationEphemeral1hInputTokens`, `thinkingTokens`, `webSearchRequests` and `costUSD`. Models that only
-  subagents used are in it. Not documented. Tally does not read it in the first version; step 3 checks its
-  own sums against it.
+  `cacheCreationEphemeral1hInputTokens`, `thinkingTokens`, `webSearchRequests` and `costUSD`. Not documented.
+  The record is there when the `SessionEnd` hook starts (23 of 24 sessions in E1; not after a SIGINT).
+- **The transcript's calls are fewer than the calls Claude Code made.** Measured on 2026-11-27 on nine sessions
+  that had a `cost-state` record, with the reader of step 1: the calls in the transcript and its subagent
+  files add up to 95.1 percent of the record's output tokens, 94.3 percent of its cache reads, 99.2 percent of
+  its cache writes and 1.7 percent of its uncached input (93.6 to 99.2 percent of the output in eight of the
+  nine sessions). The record counts calls that leave no `assistant` record: Claude Code's own calls on a small
+  model, which appear under a model no record names, and requests whose answer was not kept. So what Tally
+  counts for a work item is what the transcript shows, and it is a little less than what was spent. Tally
+  does not read `cost-state` in the first version; section 8 has the choice.
 
 ### What Brigade gives
 
@@ -305,9 +312,11 @@ without the hooks.
 - A turn that uses a subagent adds the subagent's calls. Check the sum against a count made by hand from the
   files.
 - With 346 and 349 on, a turn adds to both; after `off 346`, the next turn adds to 349 alone.
-- For a session that was started with Tally installed, never resumed, and then ended: Tally's counts for it,
-  added over its work items and by model, equal the `modelUsage` of the `cost-state` record at the end of its
-  transcript. Say in the report where they differ, if they do.
+- For a session that was started with Tally installed, never resumed, and then ended: set Tally's counts for
+  it, added over its work items and by model, beside the `modelUsage` of the `cost-state` record at the end
+  of its transcript. They will not be equal (section 3): Tally's should be between 90 and 100 percent of the
+  record's output, cache reads and cache writes, and never more. Put both sets of numbers in the comment. More
+  than the record, or under 90 percent, is a fault to find before the step is done.
 - A turn that starts a subagent which runs for about fifteen seconds after its parent's `Stop`: the time
   added covers the subagent's run, and its calls are counted.
 - An interrupted turn is counted at the next prompt. Say in the report which hooks the Esc key fired.
@@ -353,6 +362,13 @@ spans), `internal/harness/watch/usage.go` (no watcher).
    `cost-state` record (section 3), and gives one to a member's status line.
 
 ## 8. The owner's to decide
+
+0. **What Tally does about the calls the transcript does not show** (section 3: about 5 percent of the output
+   and the cache reads, and nearly all of the uncached input). Three ways: say so and leave it, which is the
+   first version; or read the `cost-state` record at a session's end and keep the harness's own total for the
+   session beside what was counted on its work items, so that a report shows both and the difference as "on
+   no work item"; or spread the difference over the session's work items by their share, which is an
+   allotment and no measurement. The review recommends the second, as part of step 9.
 
 1. **How a team sees totals** (step 6). A comment on the work item through `brigade work-item comment`, at
    most one for each session and work item, which changes nothing in Brigade; or one number on a work item
