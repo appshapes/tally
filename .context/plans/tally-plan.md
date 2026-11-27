@@ -141,7 +141,7 @@ session's id is the input's `session_id`. A hook never calls `brigade`.
 
 | Hook | What `tally hook` does |
 | --- | --- |
-| `SessionStart` | Creates the session's file if there is none. For a file it creates, each offset is the file's size now: what was spent before Tally's first reading is no work item's. For a file that is there and has a reading: reads, then closes an open turn at `last_record_at`. Such a turn was left by a process that ended with no `SessionEnd`, and it is never closed at now. |
+| `SessionStart` | Creates the session's file if there is none. For a file it creates, each offset is the file's size now: what was spent before Tally's first reading is no work item's. For a file that is there and has a reading: reads, and, when the input's `source` is `resume` or `startup`, closes an open turn at `last_record_at`. Such a turn was left by a process that ended with no `SessionEnd`, and it is never closed at now. With any other `source` it only reads: Claude Code documents `compact`, which can come in the middle of a turn that goes on, and `clear`. |
 | `UserPromptSubmit` | Reads. Then closes an open turn at `last_record_at` as it is after this reading, and opens a new one at now. A turn is open at a prompt when no `Stop` closed it: the user interrupted it, or a subagent still worked at its `Stop`. |
 | `Stop` | Reads. Then: if the input's `background_tasks` has a task whose `type` is `subagent` and whose `status` is `running`, leaves the turn open. Otherwise closes the turn at now. |
 | `SubagentStop` | Reads. |
@@ -270,6 +270,30 @@ section, this one holds.
 13. **The turn rules are functions of `internal/state`**, given the time and the reading. `tally hook` and the
     shape of a hook's input are step 3.
 
+Settled for step 3 on 2026-11-27, at the builder's questions:
+
+- **The hook's input.** At most 8 MiB is read from stdin. An input that is longer, is no JSON, or has no
+  `session_id` or no `transcript_path` that is a text: one line on stderr, exit 0, nothing changed. The line
+  is `tally: hook <event>: <what>`, and it names no path.
+- **The event** is the argument of `tally hook`, in Claude Code's own spelling (`SessionStart`,
+  `UserPromptSubmit`, `Stop`, `SubagentStop`, `SessionEnd`). The input's `hook_event_name` is not used. An
+  argument that is none of the five: one line on stderr, exit 0.
+- **The plugin.** `plugin/.claude-plugin/plugin.json` has the name `tally`, the version `0.0.0` and one line of
+  description. `plugin/hooks/hooks.json` has the five hooks in the exec form:
+  `"command": "${CLAUDE_PLUGIN_ROOT}/bin/tally"`, `"args": ["hook", "<event>"]`, `"timeout": 10`, no `async`.
+  `plugin/bin/tally` is built by `make plugin-dev` and stays out of git.
+- **A hook that makes the session's file** when the `subagents` folder cannot be listed writes it with the
+  `unread` mark (point 14 below).
+- **The live checks** run as E1's did: headless sessions with `--plugin-dir plugin`, in an empty working
+  directory, with the outer session's `CLAUDE*` variables stripped. To see which hooks fired, E1's logging
+  plugin is loaded beside Tally's with a second `--plugin-dir`; no log is built into Tally. The sessions write
+  to the real `~/.local/state/tally`. When the evidence is taken, the session files of those test sessions are
+  removed, by their session ids and no others, and so are the throwaway transcripts.
+- **The comparison with `cost-state`** is made after a session has ended, from the last record of that type in
+  its transcript. It needs a session of some size, on a model that is not the small one Claude Code uses for
+  its own calls: at least twenty model calls, one subagent among them. Compare the output, the cache reads
+  and the cache writes of that model.
+
 Settled at the review of step 2, for the first commit of step 3:
 
 14. **The baseline needs the listing.** When the `subagents` folder cannot be listed, the `unread` mark stays,
@@ -396,9 +420,13 @@ without the hooks.
 - With 346 and 349 on, a turn adds to both; after `off 346`, the next turn adds to 349 alone.
 - For a session that was started with Tally installed, never resumed, and then ended: set Tally's counts for
   it, added over its work items and by model, beside the `modelUsage` of the `cost-state` record at the end
-  of its transcript. They will not be equal (section 3): Tally's should be between 90 and 100 percent of the
-  record's output, cache reads and cache writes, and never more. Put both sets of numbers in the comment. More
-  than the record, or under 90 percent, is a fault to find before the step is done.
+  of its transcript. They will not be equal (section 3): for the session's own model, Tally's should be
+  between 90 and 100 percent of the record's output, cache reads and cache writes, and never more. Put both
+  sets of numbers in the comment. More than the record is a fault of Tally to find before the step is done.
+  Under 90 percent: look for a cause in Tally first (a file that was not read, a hook that did not run), and
+  say what you found.
+- A `SessionStart` whose `source` is `compact`, in the middle of a turn: the turn stays open, and the `Stop` at
+  its end closes it at now. Say in the report which hooks a compaction fired, if one could be made.
 - A turn that starts a subagent which runs for about fifteen seconds after its parent's `Stop`: the time
   added covers the subagent's run, and its calls are counted.
 - An interrupted turn is counted at the next prompt. Say in the report which hooks the Esc key fired.
