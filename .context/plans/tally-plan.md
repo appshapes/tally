@@ -175,7 +175,7 @@ The rules of one record, settled on 2026-11-27 at the builder's questions:
 
 - **The counts.** `calls` is 1 for each record counted, and `fast_calls` is 1 when `usage.speed` is `fast`.
   `input`, `output` and `cache_read` are `input_tokens`, `output_tokens` and `cache_read_input_tokens`; one that
-  is absent counts 0, and one that is negative or no whole number makes the record skipped.
+  is absent or `null` counts 0, and one that is negative, a text or no whole number makes the record skipped.
 - **The two kinds of cache write.** With a `cache_creation` object whose two members are whole numbers that
   are not negative, they are `cache_write_5m` and `cache_write_1h`, and `cache_creation_input_tokens` is not
   used. Without such an object, `cache_creation_input_tokens` goes to `cache_write_unsplit`. No token is
@@ -186,12 +186,21 @@ The rules of one record, settled on 2026-11-27 at the builder's questions:
   does not parse, changes nothing.
 - **A file that shrank.** It is read from 0 and its `last_ids` are emptied.
 - **A line over the cap.** It is skipped once its newline is there. Until then the offset stays at its start,
-  and the reader never holds more than the cap in memory.
+  and the reader never holds more than the cap in memory: a long line is measured first, and read whole only
+  when it is within the cap.
+- **A member of the wrong type** does not lose its record. A timestamp that is no text gives no time; a model
+  that is no text is `""`; an id that is no text is no id, so the record is no call. A line whose `message` is
+  no object is skipped whole. A member the reader keeps that is over 64 KiB is taken as absent.
 - **What is no error.** A transcript that does not exist is an empty reading: nothing read, nothing changed.
   That is every session's first prompt. A `subagents` folder that does not exist is no error either.
 - **What is an error.** A transcript that is no regular file or cannot be read: the reader returns the error
-  and no reading, and the caller changes nothing. A subagent file that is a symbolic link or no regular file
-  is left out. The saved offset of a file that is gone is kept as it is.
+  and no reading, and the caller changes nothing.
+- **A subagent file that cannot be used** is left out, and the rest is counted: one that is a symbolic link or
+  no regular file, and one that cannot be opened or read. Nothing of that file is taken in this call and its
+  saved offset is kept, so it is read when it can be. The reader says which files it left out, and the hook
+  writes one line for each to stderr, with the file's name and no path. A symbolic link in the place of the
+  `subagents` folder, or of the folder it is in, is not followed. The saved offset of a file that is gone is
+  kept as it is.
 
 **Closing a turn** is the time. `seconds` is the closing time minus `turn.started_at`, in whole seconds, and
 never less than 0. Add it to each work item in `on` by the same rule of shares, then clear `turn`.
