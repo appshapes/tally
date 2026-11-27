@@ -1,0 +1,482 @@
+// Package reader counts the model calls of one Claude Code session from the
+// session's own records: the transcript a hook is handed, and the subagent
+// files beside it (`<transcript without .jsonl>/subagents/agent-*.jsonl`).
+//
+// It reads only what was appended since the saved offsets, whole lines only,
+// and counts each call once by its message id. It returns the counts by
+// model, the new offsets and the time of the newest record it read. It keeps
+// nothing between calls: the caller saves the offsets.
+//
+// In memory it holds one line, of at most MaxLineBytes, and of a record
+// only the small members it reads: the decoder passes over the rest.
+//
+// The shape of a transcript is Claude Code's to change (seen on 2.1.332;
+// the plan's section 3 has it). A line the reader does not understand is
+// skipped, never a failure. The line reading with a saved offset and a cap,
+// and the once-per-id count, come from Brigade's removed build
+// (appshapes/brigade at 57b659c8, internal/harness/transcript).
+package reader
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"io"
+	"io/fs"
+	"math"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// MaxLineBytes caps one line, newline excluded. A longer line is skipped
+// whole, and the reader never holds more than this much of one line.
+const MaxLineBytes = 64 << 20
+
+// MaxLastIDs is how many message ids are remembered for each file, the
+// newest last.
+const MaxLastIDs = 64
+
+// readBufferBytes is the buffer one ReadSlice fills. A longer line is
+// measured first, and read whole only when it is within MaxLineBytes.
+const readBufferBytes = 64 << 10
+
+// maxMemberBytes caps a member of a record that the reader keeps as it is
+// written: the type, the timestamp, the message's id and model, its usage.
+// A real one is at most hundreds of bytes. A longer one is taken as absent.
+const maxMemberBytes = 64 << 10
+
+const (
+	typeAssistant = "assistant"
+	// syntheticModel is the model of a record that holds an error text and
+	// no call.
+	syntheticModel = "<synthetic>"
+	speedFast      = "fast"
+	subagentsDir   = "subagents"
+	transcriptExt  = ".jsonl"
+	subagentPrefix = "agent-"
+)
+
+// The errors Read returns. Their text is fixed: it names no path.
+var (
+	// ErrNotRegular: the transcript's path names a symlink, a directory, a
+	// FIFO or a device. Nothing was read.
+	ErrNotRegular = errors.New("transcript is not a regular file")
+	// ErrUnreadable: a file or the subagents folder could not be read.
+	ErrUnreadable = errors.New("a session file cannot be read")
+)
+
+// lenient is how a line is decoded: invalid UTF-8 and a lone surrogate
+// escape become U+FFFD, and a duplicated member takes its last value, as
+// the program that wrote the file reads it back.
+var lenient = json.JoinOptions(jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true))
+
+// FileState is what the caller saves for one file between two reads.
+type FileState struct {
+	// Offset is the position of the first byte not yet read: the start of
+	// a last line with no newline, or the end of the file.
+	Offset int64 `json:"offset"`
+	// LastIDs are the message ids counted last in this file, the newest
+	// last, at most MaxLastIDs.
+	LastIDs []string `json:"last_ids"`
+}
+
+// Counts are the sums of the calls of one model.
+type Counts struct {
+	Calls        int64 `json:"calls"`
+	Input        int64 `json:"input"`
+	Output       int64 `json:"output"`
+	CacheRead    int64 `json:"cache_read"`
+	CacheWrite5m int64 `json:"cache_write_5m"`
+	CacheWrite1h int64 `json:"cache_write_1h"`
+	// CacheWriteUnsplit is the cache writes of a usage that does not say
+	// their kind.
+	CacheWriteUnsplit int64 `json:"cache_write_unsplit"`
+	FastCalls         int64 `json:"fast_calls"`
+}
+
+// Add adds o to c. A sum that would overflow stays at the largest value.
+func (c *Counts) Add(o Counts) {
+	c.Calls = addSaturating(c.Calls, o.Calls)
+	c.Input = addSaturating(c.Input, o.Input)
+	c.Output = addSaturating(c.Output, o.Output)
+	c.CacheRead = addSaturating(c.CacheRead, o.CacheRead)
+	c.CacheWrite5m = addSaturating(c.CacheWrite5m, o.CacheWrite5m)
+	c.CacheWrite1h = addSaturating(c.CacheWrite1h, o.CacheWrite1h)
+	c.CacheWriteUnsplit = addSaturating(c.CacheWriteUnsplit, o.CacheWriteUnsplit)
+	c.FastCalls = addSaturating(c.FastCalls, o.FastCalls)
+}
+
+func addSaturating(a, b int64) int64 {
+	if s := a + b; s >= a {
+		return s
+	}
+	return math.MaxInt64
+}
+
+// Result is what one Read gives.
+type Result struct {
+	// Models has the counts of the calls read now, by model. It is empty,
+	// never nil, when no call was read.
+	Models map[string]Counts
+	// Files has the state to save: every entry of the saved state, with
+	// the entries of the files read now replaced.
+	Files map[string]FileState
+	// LastRecord is the newest timestamp of any record read now. It is the
+	// zero time when no record with a timestamp was read.
+	LastRecord time.Time
+	// LeftOut has the paths of the subagent files that could not be used
+	// now: a symbolic link, no regular file, or one that could not be
+	// opened or read. Nothing of such a file is in the result, and its
+	// saved state is as it was.
+	LeftOut []string
+}
+
+// Read counts what was appended to the transcript and to the subagent
+// files beside it since the saved state. The key of a file in the state is
+// its path: the transcript's as given, a subagent file's as the subagents
+// folder joined with its name.
+//
+// A transcript that does not exist is an empty reading and no error:
+// Claude Code creates the file after a session's first prompt hook. A
+// transcript that is no regular file, or that cannot be read, is an error.
+// On an error Read returns no result, so the caller changes nothing and
+// the next read counts what this one could not. A subagent file that
+// cannot be used is left out and named in the result; the rest is counted.
+func Read(transcript string, saved map[string]FileState) (Result, error) {
+	res := Result{Models: map[string]Counts{}, Files: make(map[string]FileState, len(saved)+1)}
+	for path, st := range saved {
+		res.Files[path] = FileState{Offset: st.Offset, LastIDs: append([]string(nil), st.LastIDs...)}
+	}
+	switch err := res.readFile(transcript); {
+	case errors.Is(err, fs.ErrNotExist):
+		return res, nil
+	case err != nil:
+		return Result{}, err
+	}
+	subagents, err := subagentFiles(transcript)
+	if err != nil {
+		return Result{}, err
+	}
+	for _, path := range subagents {
+		if err := res.readFile(path); err != nil {
+			res.LeftOut = append(res.LeftOut, path)
+		}
+	}
+	return res, nil
+}
+
+// subagentFiles lists the subagent files of a transcript by their names,
+// in order, whatever each one is: readFile refuses what is no regular
+// file. A folder that does not exist gives none, and so does a symlink in
+// the place of the folder or of the folder it is in.
+func subagentFiles(transcript string) ([]string, error) {
+	// A transcript whose name has no .jsonl is its own stem, and no folder.
+	stem := strings.TrimSuffix(transcript, transcriptExt)
+	dir := filepath.Join(stem, subagentsDir)
+	for _, d := range []string{stem, dir} {
+		fi, err := os.Lstat(d)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, nil
+		case err != nil:
+			return nil, ErrUnreadable
+		case !fi.IsDir():
+			return nil, nil
+		}
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, ErrUnreadable
+	}
+	var paths []string
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasPrefix(name, subagentPrefix) || !strings.HasSuffix(name, transcriptExt) {
+			continue
+		}
+		paths = append(paths, filepath.Join(dir, name))
+	}
+	sort.Strings(paths)
+	return paths, nil
+}
+
+// readFile reads one file from its saved offset and folds what it holds
+// into the result. It gives fs.ErrNotExist for a file that is gone,
+// ErrNotRegular for a symlink and for what is no regular file, and
+// ErrUnreadable for a file that cannot be opened or read. On an error
+// nothing of the file is in the result, not a part of it, and its state is
+// as it was.
+func (res *Result) readFile(path string) error {
+	// O_NOFOLLOW refuses a symlink in the file's place. O_NONBLOCK makes
+	// the open of a FIFO return at once; it changes nothing for a regular
+	// file.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return fs.ErrNotExist
+	case errors.Is(err, syscall.ELOOP):
+		return ErrNotRegular
+	case err != nil:
+		return ErrUnreadable
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return ErrUnreadable
+	}
+	if !fi.Mode().IsRegular() {
+		return ErrNotRegular
+	}
+	st := res.Files[path]
+	if st.Offset < 0 || fi.Size() < st.Offset {
+		// The file was cut or replaced: it is read from its start.
+		st = FileState{}
+	}
+	if fi.Size() == st.Offset {
+		res.Files[path] = st
+		return nil
+	}
+	if _, err := f.Seek(st.Offset, io.SeekStart); err != nil {
+		return ErrUnreadable
+	}
+	// The file is read into counts of its own, and they are added to the
+	// result only when the whole read went well.
+	fr := fileReader{models: map[string]Counts{}, st: st}
+	if err := fr.consume(f); err != nil {
+		return ErrUnreadable
+	}
+	for model, counts := range fr.models {
+		sum := res.Models[model]
+		sum.Add(counts)
+		res.Models[model] = sum
+	}
+	if fr.lastRecord.After(res.LastRecord) {
+		res.LastRecord = fr.lastRecord
+	}
+	res.Files[path] = fr.st
+	return nil
+}
+
+// fileReader reads the lines of one file. It holds what the file gave so
+// far: the counts by model, the file's new state and the newest timestamp.
+type fileReader struct {
+	models     map[string]Counts
+	st         FileState
+	lastRecord time.Time
+}
+
+// consume applies every whole line from the offset to the end of the file
+// and moves the offset past each. The file's position is at the offset.
+//
+// A last line with no newline is left for the next read: the offset stays
+// at its start. A line that is longer than the buffer is measured first,
+// with none of it kept. Within MaxLineBytes it is then read whole, into a
+// buffer of its own length; over MaxLineBytes it is skipped.
+func (fr *fileReader) consume(f *os.File) error {
+	br := bufio.NewReaderSize(f, readBufferBytes)
+	for {
+		chunk, err := br.ReadSlice('\n')
+		switch {
+		case err == nil:
+			// A whole line in the buffer: chunk ends with the newline.
+			fr.apply(chunk)
+			fr.st.Offset += int64(len(chunk))
+		case errors.Is(err, bufio.ErrBufferFull):
+			// The line goes on past the buffer: find its end.
+			n := int64(len(chunk))
+			for err != nil {
+				chunk, err = br.ReadSlice('\n')
+				n += int64(len(chunk))
+				switch {
+				case errors.Is(err, io.EOF):
+					return nil
+				case err != nil && !errors.Is(err, bufio.ErrBufferFull):
+					return err
+				}
+			}
+			if n-1 <= MaxLineBytes {
+				// ReadAt does not move the position the buffer reads from.
+				line := make([]byte, n)
+				if _, err := f.ReadAt(line, fr.st.Offset); err != nil {
+					return err
+				}
+				fr.apply(line)
+			}
+			fr.st.Offset += n
+		case errors.Is(err, io.EOF):
+			return nil
+		default:
+			return err
+		}
+	}
+}
+
+// member is one member of a record, kept as it is written. One over
+// maxMemberBytes is taken as absent. A member of any JSON type decodes
+// with no error, so that one bad member does not lose the others.
+type member struct{ v jsontext.Value }
+
+// UnmarshalJSONFrom keeps the next value when it is small.
+func (m *member) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	v, err := dec.ReadValue()
+	if err != nil {
+		return err
+	}
+	m.v = nil
+	if len(v) <= maxMemberBytes {
+		m.v = v.Clone()
+	}
+	return nil
+}
+
+// text gives the member when it is a JSON string, and "" when it is absent
+// or of another type.
+func (m member) text() string {
+	var s string
+	if len(m.v) == 0 || m.v.Kind() != '"' || json.Unmarshal(m.v, &s, lenient) != nil {
+		return ""
+	}
+	return s
+}
+
+// count gives the member as a count. A member that is absent or null is
+// 0, and present is then false. ok is false for a member that is there and
+// is no whole number that is not negative: a text, a fraction.
+func (m member) count() (n int64, present, ok bool) {
+	if len(m.v) == 0 || m.v.Kind() == 'n' {
+		return 0, false, true
+	}
+	if m.v.Kind() != '0' || json.Unmarshal(m.v, &n, lenient) != nil || n < 0 {
+		return 0, true, false
+	}
+	return n, true, true
+}
+
+// record is what the reader decodes of one line. The decoder passes over
+// every other member, and over the message's content. A line whose message
+// is no object is no record: it is skipped whole.
+type record struct {
+	Type      member `json:"type"`
+	Timestamp member `json:"timestamp"`
+	Message   *struct {
+		ID    member `json:"id"`
+		Model member `json:"model"`
+		Usage member `json:"usage"`
+	} `json:"message"`
+}
+
+// usage is a call's usage.
+type usage struct {
+	InputTokens              member `json:"input_tokens"`
+	OutputTokens             member `json:"output_tokens"`
+	CacheReadInputTokens     member `json:"cache_read_input_tokens"`
+	CacheCreationInputTokens member `json:"cache_creation_input_tokens"`
+	CacheCreation            member `json:"cache_creation"`
+	Speed                    member `json:"speed"`
+}
+
+// cacheCreation is the member of a usage that splits its cache write.
+type cacheCreation struct {
+	Ephemeral5m member `json:"ephemeral_5m_input_tokens"`
+	Ephemeral1h member `json:"ephemeral_1h_input_tokens"`
+}
+
+// apply folds one whole line into the result. A line that is not JSON of
+// the expected shape is skipped.
+func (fr *fileReader) apply(line []byte) {
+	line = bytes.TrimSpace(line)
+	if len(line) == 0 {
+		return
+	}
+	var rec record
+	if err := json.Unmarshal(line, &rec, lenient); err != nil {
+		return
+	}
+	if t, err := time.Parse(time.RFC3339Nano, rec.Timestamp.text()); err == nil && t.After(fr.lastRecord) {
+		fr.lastRecord = t
+	}
+	if rec.Type.text() != typeAssistant || rec.Message == nil {
+		return
+	}
+	// A record with no model is counted under the model "".
+	id, model := rec.Message.ID.text(), rec.Message.Model.text()
+	if id == "" || model == syntheticModel {
+		return
+	}
+	call, ok := callCounts(rec.Message.Usage)
+	if !ok {
+		return
+	}
+	for _, seen := range fr.st.LastIDs {
+		if seen == id {
+			return
+		}
+	}
+	fr.st.LastIDs = append(fr.st.LastIDs, id)
+	if n := len(fr.st.LastIDs); n > MaxLastIDs {
+		fr.st.LastIDs = append([]string(nil), fr.st.LastIDs[n-MaxLastIDs:]...)
+	}
+	sum := fr.models[model]
+	sum.Add(call)
+	fr.models[model] = sum
+}
+
+// callCounts gives the counts of one call from its usage. A count that is
+// absent or null is 0. It refuses a record with no usage object, and a
+// usage with a count that is negative, a text or no whole number.
+//
+// The cache write: with a cache_creation object whose two members are
+// whole numbers that are not negative, they are the two kinds, and
+// cache_creation_input_tokens is not used. Without such an object,
+// cache_creation_input_tokens is a write of a kind that is not known.
+func callCounts(raw member) (Counts, bool) {
+	var u usage
+	if len(raw.v) == 0 || raw.v.Kind() != '{' || json.Unmarshal(raw.v, &u, lenient) != nil {
+		return Counts{}, false
+	}
+	c := Counts{Calls: 1}
+	for _, m := range []struct {
+		from member
+		to   *int64
+	}{{u.InputTokens, &c.Input}, {u.OutputTokens, &c.Output}, {u.CacheReadInputTokens, &c.CacheRead}} {
+		n, _, ok := m.from.count()
+		if !ok {
+			return Counts{}, false
+		}
+		*m.to = n
+	}
+	if w5m, w1h, ok := split(u.CacheCreation); ok {
+		c.CacheWrite5m, c.CacheWrite1h = w5m, w1h
+	} else {
+		n, _, ok := u.CacheCreationInputTokens.count()
+		if !ok {
+			return Counts{}, false
+		}
+		c.CacheWriteUnsplit = n
+	}
+	if u.Speed.text() == speedFast {
+		c.FastCalls = 1
+	}
+	return c, true
+}
+
+// split gives the two kinds of a cache write. ok is false when the member
+// is no object with both kinds, each a whole number that is not negative.
+func split(raw member) (w5m, w1h int64, ok bool) {
+	var cc cacheCreation
+	if len(raw.v) == 0 || raw.v.Kind() != '{' || json.Unmarshal(raw.v, &cc, lenient) != nil {
+		return 0, 0, false
+	}
+	w5m, there5m, ok5m := cc.Ephemeral5m.count()
+	w1h, there1h, ok1h := cc.Ephemeral1h.count()
+	if !there5m || !there1h || !ok5m || !ok1h {
+		return 0, 0, false
+	}
+	return w5m, w1h, true
+}

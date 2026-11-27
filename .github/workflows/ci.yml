@@ -1,0 +1,23 @@
+# The gate on every push to master and on every pull request: `make check`, the same target `make push` runs on
+# the developer's machine (docs/agent/repository/gates.md). One job, named `check`: the ruleset on `master`
+# requires it by that name, so a change of the name changes the ruleset in the same piece of work.
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: make check

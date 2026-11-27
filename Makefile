@@ -1,7 +1,7 @@
 # Makefile for this repository
 # Conventions: lowercase variable names; per-target `.PHONY`; `##` doc-comments scraped by `help`.
-# Ported from appshapes/telder and cut down to a repository that has no code yet. The commit that adds the
-# first code adds its build, its tests and its lint to `check`, so that one target stays the whole gate.
+# Ported from appshapes/telder and cut down. `check` is the whole gate: a step of the plan that adds a build, a
+# test or a lint adds it to `check`, so that one target stays the whole gate.
 
 # ========== Variables (alphabetical) ==========
 
@@ -19,10 +19,12 @@ help: ## Show this help message
 # ========== The gate ==========
 
 .PHONY: check
-check: ## The gate: the rule files, the plan and the decisions are in place, every decision is in the index, and no tracked file holds a conflict marker
+check: ## The gate: the rule files, the plan and the decisions are in place, every decision is in the index, no tracked file holds a conflict marker, and go vet and go test pass
 	@for f in $(required); do test -s "$$f" || { echo "check: $$f is missing or empty" >&2; exit 1; }; done
 	@for f in docs/decisions/[0-9][0-9][0-9][0-9]-*.md; do b=$$(basename "$$f"); test "$$b" = 0000-template.md || grep -q "($$b)" docs/decisions/README.md || { echo "check: $$b is not listed in docs/decisions/README.md" >&2; exit 1; }; done
 	@if git grep -n -E '^(<<<<<<<|>>>>>>>)( |$$)' -- . ':(exclude)Makefile' >&2; then echo "check: a conflict marker is left" >&2; exit 1; fi
+	go vet ./...
+	go test ./...
 	@echo "check: ok"
 
 # ========== Commit chain ==========

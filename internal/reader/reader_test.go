@@ -1,0 +1,553 @@
+package reader
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+)
+
+const (
+	fable = "claude-fable-5-2"
+	haiku = "claude-haiku-5-5"
+)
+
+// call is one assistant record, as a line. Its counts are input 1, output
+// 1, cache read 1 and a 1-hour cache write of 1.
+func call(id, model string) string {
+	return `{"type":"assistant","timestamp":"2026-11-27T13:00:00.000Z","message":{"id":"` + id + `","model":"` + model +
+		`","usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":1,"cache_creation_input_tokens":1,` +
+		`"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":1}}}}` + "\n"
+}
+
+// one is the counts of n lines that call wrote.
+func one(n int64) Counts {
+	return Counts{Calls: n, Input: n, Output: n, CacheRead: n, CacheWrite1h: n}
+}
+
+// fixture copies a file of testdata into a new directory and gives the
+// copy's path, so that a test can append to it.
+func fixture(t *testing.T, name string) string {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), name)
+	write(t, path, string(body))
+	return path
+}
+
+func write(t *testing.T, path, body string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func appendTo(t *testing.T, path string, body []byte) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write(body); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func read(t *testing.T, path string, saved map[string]FileState) Result {
+	t.Helper()
+	res, err := Read(path, saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
+}
+
+func wantModels(t *testing.T, res Result, want map[string]Counts) {
+	t.Helper()
+	if !reflect.DeepEqual(res.Models, want) {
+		t.Fatalf("models:\n got %+v\nwant %+v", res.Models, want)
+	}
+}
+
+func size(t *testing.T, path string) int64 {
+	t.Helper()
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fi.Size()
+}
+
+// A message written as three records with one id counts once.
+func TestMessageOfThreeRecordsCountsOnce(t *testing.T) {
+	path := filepath.Join("testdata", "three-records.jsonl")
+	res := read(t, path, nil)
+	wantModels(t, res, map[string]Counts{
+		fable: {Calls: 2, Input: 11, Output: 202, CacheRead: 4003, CacheWrite1h: 50},
+	})
+	if got, want := res.Files[path].LastIDs, []string{"msg_01", "msg_02"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("last ids %v, want %v", got, want)
+	}
+	if want := time.Date(2026, 11, 27, 12, 0, 3, 0, time.UTC); !res.LastRecord.Equal(want) {
+		t.Fatalf("last record %v, want %v", res.LastRecord, want)
+	}
+}
+
+// A transcript with a subagents folder gives the calls of both.
+func TestSubagentFilesAreCounted(t *testing.T) {
+	path := filepath.Join("testdata", "with-subagents.jsonl")
+	res := read(t, path, nil)
+	wantModels(t, res, map[string]Counts{
+		// Two calls of the transcript and one of agent-b2.
+		fable: {Calls: 3, Input: 16, Output: 26, CacheRead: 36, CacheWrite1h: 46},
+		// One call of agent-a1, written as two records.
+		haiku: {Calls: 1, Input: 100, Output: 200, CacheRead: 300, CacheWrite5m: 400},
+	})
+	dir := filepath.Join("testdata", "with-subagents", "subagents")
+	for _, p := range []string{path, filepath.Join(dir, "agent-a1.jsonl"), filepath.Join(dir, "agent-b2.jsonl")} {
+		if st, ok := res.Files[p]; !ok || st.Offset != size(t, p) {
+			t.Fatalf("%s: state %+v (present %v), want the offset %d", p, st, ok, size(t, p))
+		}
+	}
+	// notes.jsonl is in the folder, but it is no subagent's file.
+	if len(res.Files) != 3 {
+		t.Fatalf("%d files in the state, want 3: %v", len(res.Files), res.Files)
+	}
+	// The newest record is agent-a1's: later than the transcript's last,
+	// and later than agent-b2's, which is read after it.
+	if want := time.Date(2026, 11, 27, 12, 0, 11, 500e6, time.UTC); !res.LastRecord.Equal(want) {
+		t.Fatalf("last record %v, want %v", res.LastRecord, want)
+	}
+}
+
+// Two models in one turn give two sums.
+func TestTwoModelsGiveTwoSums(t *testing.T) {
+	res := read(t, filepath.Join("testdata", "two-models.jsonl"), nil)
+	wantModels(t, res, map[string]Counts{
+		fable: {Calls: 2, Input: 110, Output: 220, CacheRead: 330},
+		haiku: {Calls: 1, Input: 1, Output: 2, CacheRead: 3, FastCalls: 1},
+	})
+}
+
+// A 5-minute and a 1-hour cache write land in their own counts.
+func TestCacheWritesLandInTheirOwnCounts(t *testing.T) {
+	res := read(t, filepath.Join("testdata", "cache-writes.jsonl"), nil)
+	wantModels(t, res, map[string]Counts{
+		fable: {Calls: 3, Input: 3, Output: 3, CacheRead: 3, CacheWrite5m: 720, CacheWrite1h: 9300},
+	})
+}
+
+// A <synthetic> record, a line that is not JSON and a line over the cap
+// are skipped and the rest is counted. The fixture also holds a record
+// with no id, records with a count that is negative, a fraction or a
+// text, records with no usage, and one whose message is no object.
+func TestBadLinesAreSkippedAndTheRestIsCounted(t *testing.T) {
+	path := fixture(t, "skipped.jsonl")
+	// A record that would count, but for its length: one byte over the cap.
+	head := `{"type":"assistant","message":{"id":"msg_long","model":"` + fable + `","usage":{"input_tokens":5000,` +
+		`"output_tokens":5000,"cache_read_input_tokens":5000,"cache_creation_input_tokens":0},"content":"`
+	tail := `"}}`
+	long := append([]byte(head), bytes.Repeat([]byte("x"), MaxLineBytes+1-len(head)-len(tail))...)
+	long = append(long, tail...)
+	if len(long) != MaxLineBytes+1 {
+		t.Fatalf("the long line has %d bytes", len(long))
+	}
+	appendTo(t, path, append(long, '\n'))
+	appendTo(t, path, []byte(call("msg_after", fable)))
+
+	res := read(t, path, nil)
+	// msg_g1 (1, 2, 3, 1-hour 4), msg_g2 (10, 20, 30, 1-hour 40) and msg_after.
+	wantModels(t, res, map[string]Counts{
+		fable: {Calls: 3, Input: 12, Output: 23, CacheRead: 34, CacheWrite1h: 45},
+	})
+	if st := res.Files[path]; st.Offset != size(t, path) {
+		t.Fatalf("offset %d, want the file's size %d", st.Offset, size(t, path))
+	}
+}
+
+// A line of the cap's length exactly is counted: the cap leaves out only a
+// longer line.
+func TestLineOfTheCapsLengthIsCounted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	line := []byte(call("msg_cap", fable))
+	line = line[:len(line)-1] // without the newline
+	pad := bytes.Repeat([]byte(" "), MaxLineBytes-len(line))
+	write(t, path, "")
+	appendTo(t, path, append(append(pad, line...), '\n'))
+	wantModels(t, read(t, path, nil), map[string]Counts{fable: one(1)})
+}
+
+// A second read from the saved offsets returns nothing; after one more
+// line is appended it returns that call.
+func TestSecondReadReturnsNothingThenTheAppendedCall(t *testing.T) {
+	path := fixture(t, "three-records.jsonl")
+	first := read(t, path, nil)
+	if first.Files[path].Offset != size(t, path) {
+		t.Fatalf("offset %d, want %d", first.Files[path].Offset, size(t, path))
+	}
+
+	second := read(t, path, first.Files)
+	wantModels(t, second, map[string]Counts{})
+	if !second.LastRecord.IsZero() {
+		t.Fatalf("last record %v, want none", second.LastRecord)
+	}
+	if !reflect.DeepEqual(second.Files, first.Files) {
+		t.Fatalf("the state changed with nothing new: %+v, was %+v", second.Files, first.Files)
+	}
+
+	// One more record of a message that is counted, then a new call.
+	appendTo(t, path, []byte(call("msg_02", fable)+call("msg_03", fable)))
+	third := read(t, path, second.Files)
+	wantModels(t, third, map[string]Counts{fable: one(1)})
+	if got, want := third.Files[path].LastIDs, []string{"msg_01", "msg_02", "msg_03"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("last ids %v, want %v", got, want)
+	}
+}
+
+// Two reads from one saved state do not change it, or each other's result.
+func TestReadsFromOneStateAreApart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	body := call("msg_a", fable) + call("msg_b", fable) + call("msg_c", fable)
+	write(t, path, body)
+	saved := read(t, path, nil).Files
+
+	write(t, path, body+call("msg_d", fable))
+	withD := read(t, path, saved)
+	write(t, path, body+call("msg_e", fable))
+	withE := read(t, path, saved)
+
+	if got, want := saved[path].LastIDs, []string{"msg_a", "msg_b", "msg_c"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the saved state: %v, want %v", got, want)
+	}
+	if got, want := withD.Files[path].LastIDs, []string{"msg_a", "msg_b", "msg_c", "msg_d"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the first result: %v, want %v", got, want)
+	}
+	if got, want := withE.Files[path].LastIDs, []string{"msg_a", "msg_b", "msg_c", "msg_e"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the second result: %v, want %v", got, want)
+	}
+}
+
+// A file shorter than its offset is read from the start.
+func TestShorterFileIsReadFromTheStart(t *testing.T) {
+	path := fixture(t, "three-records.jsonl")
+	first := read(t, path, nil)
+
+	// Another, shorter file takes its place. One of its ids is the same as
+	// an id of the old file; it is counted, because the ids start over too.
+	body := call("msg_02", haiku) + call("msg_new", haiku)
+	write(t, path, body)
+	if size(t, path) >= first.Files[path].Offset {
+		t.Fatal("the new file is not shorter than the saved offset")
+	}
+	res := read(t, path, first.Files)
+	wantModels(t, res, map[string]Counts{haiku: one(2)})
+	if got, want := res.Files[path], (FileState{Offset: int64(len(body)), LastIDs: []string{"msg_02", "msg_new"}}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("state %+v, want %+v", got, want)
+	}
+}
+
+// A last line with no newline is not counted until its newline arrives.
+func TestLastLineWithoutNewlineWaits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	whole := call("msg_a", fable)
+	last := call("msg_b", fable)
+	write(t, path, whole+last[:len(last)-1])
+
+	first := read(t, path, nil)
+	wantModels(t, first, map[string]Counts{fable: one(1)})
+	if first.Files[path].Offset != int64(len(whole)) {
+		t.Fatalf("offset %d, want the start of the last line, %d", first.Files[path].Offset, len(whole))
+	}
+
+	// Still no newline: nothing more.
+	wantModels(t, read(t, path, first.Files), map[string]Counts{})
+
+	appendTo(t, path, []byte("\n"))
+	second := read(t, path, first.Files)
+	wantModels(t, second, map[string]Counts{fable: one(1)})
+	if second.Files[path].Offset != int64(len(whole)+len(last)) {
+		t.Fatalf("offset %d, want %d", second.Files[path].Offset, len(whole)+len(last))
+	}
+}
+
+// A line over the cap with no newline yet is held in no state: the offset
+// stays at its start, and the line is skipped when its newline is there.
+func TestLongLineWithoutNewlineWaits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	whole := call("msg_a", fable)
+	write(t, path, whole)
+	appendTo(t, path, bytes.Repeat([]byte("x"), MaxLineBytes+2*readBufferBytes))
+
+	first := read(t, path, nil)
+	wantModels(t, first, map[string]Counts{fable: one(1)})
+	if first.Files[path].Offset != int64(len(whole)) {
+		t.Fatalf("offset %d, want the start of the long line, %d", first.Files[path].Offset, len(whole))
+	}
+
+	appendTo(t, path, []byte("\n"+call("msg_b", fable)))
+	second := read(t, path, first.Files)
+	wantModels(t, second, map[string]Counts{fable: one(1)})
+	if second.Files[path].Offset != size(t, path) {
+		t.Fatalf("offset %d, want the file's size %d", second.Files[path].Offset, size(t, path))
+	}
+}
+
+// Only the newest ids of a file are remembered.
+func TestOnlyTheNewestIDsAreKept(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	body := ""
+	for i := 0; i < MaxLastIDs+6; i++ {
+		body += call("msg_"+string(rune('A'+i/26))+string(rune('a'+i%26)), fable)
+	}
+	write(t, path, body)
+	res := read(t, path, nil)
+	wantModels(t, res, map[string]Counts{fable: one(MaxLastIDs + 6)})
+	ids := res.Files[path].LastIDs
+	if len(ids) != MaxLastIDs || ids[0] != "msg_Ag" || ids[MaxLastIDs-1] != "msg_Cr" {
+		t.Fatalf("%d ids, from %s to %s", len(ids), ids[0], ids[len(ids)-1])
+	}
+}
+
+// A usage with no cache_creation object puts its cache write in
+// cache_write_unsplit. So does one whose object is no split. A split is
+// used as it is, and a count that is absent or null is 0.
+func TestCacheWriteWithNoSplitIsUnsplit(t *testing.T) {
+	res := read(t, filepath.Join("testdata", "unsplit.jsonl"), nil)
+	wantModels(t, res, map[string]Counts{
+		// The last record has null for its input, for its total and for one
+		// kind of its split: each is 0, and a split with a null is no split.
+		fable: {Calls: 7, Input: 9, Output: 12, CacheRead: 12, CacheWrite5m: 12, CacheWrite1h: 13, CacheWriteUnsplit: 105},
+	})
+}
+
+// A record with no model is counted under "", and a call whose speed is
+// fast adds to fast_calls.
+func TestNoModelAndFastCalls(t *testing.T) {
+	res := read(t, filepath.Join("testdata", "no-model.jsonl"), nil)
+	wantModels(t, res, map[string]Counts{
+		"":    {Calls: 2, Input: 11, Output: 22, CacheRead: 33, FastCalls: 1},
+		fable: {Calls: 2, Input: 200, Output: 400, CacheRead: 600, FastCalls: 1},
+	})
+}
+
+// A transcript that does not exist gives an empty reading and no error;
+// one that is a directory gives an error, and so does a symlink.
+func TestTranscriptThatIsNotThereOrNoFile(t *testing.T) {
+	dir := t.TempDir()
+	saved := map[string]FileState{"another file": {Offset: 7, LastIDs: []string{"msg_x"}}}
+
+	res, err := Read(filepath.Join(dir, "none.jsonl"), saved)
+	if err != nil {
+		t.Fatalf("a transcript that does not exist: %v", err)
+	}
+	wantModels(t, res, map[string]Counts{})
+	if !reflect.DeepEqual(res.Files, saved) || !res.LastRecord.IsZero() {
+		t.Fatalf("a transcript that does not exist: %+v", res)
+	}
+
+	// Its subagent files are not read while it is not there.
+	sub := filepath.Join(dir, "none", "subagents")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(sub, "agent-a.jsonl"), call("msg_s", haiku))
+	wantModels(t, read(t, filepath.Join(dir, "none.jsonl"), saved), map[string]Counts{})
+
+	if res, err := Read(dir, saved); !errors.Is(err, ErrNotRegular) || res.Files != nil || res.Models != nil {
+		t.Fatalf("a directory: %v, %+v", err, res)
+	}
+	target := filepath.Join(dir, "target.jsonl")
+	write(t, target, call("msg_a", fable))
+	link := filepath.Join(dir, "link.jsonl")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Read(link, saved); !errors.Is(err, ErrNotRegular) {
+		t.Fatalf("a symlink: %v", err)
+	}
+}
+
+// The time returned is the newest timestamp read, also when the newest
+// record is not the last line. A record that is not counted gives its time
+// too; a timestamp that does not parse changes nothing.
+func TestTimeIsTheNewestTimestampRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	write(t, path, `{"type":"user","timestamp":"2026-11-27T12:00:05.000Z"}`+"\n"+
+		`{"type":"assistant","timestamp":"2026-11-27T12:00:20.000Z","message":{"id":"msg_refused","model":"`+fable+`","usage":{"input_tokens":-1}}}`+"\n"+
+		`{"type":"user","timestamp":"2026-11-27T12:00:30.250Z"}`+"\n"+
+		`{"type":"user","timestamp":"2026-11-27T12:00:10.000Z"}`+"\n"+
+		`{"type":"user","timestamp":"not a time"}`+"\n"+
+		`{"type":"user"}`+"\n")
+	res := read(t, path, nil)
+	if want := time.Date(2026, 11, 27, 12, 0, 30, 250e6, time.UTC); !res.LastRecord.Equal(want) {
+		t.Fatalf("last record %v, want %v", res.LastRecord, want)
+	}
+	wantModels(t, res, map[string]Counts{})
+}
+
+// A member of the wrong type does not lose the rest of its record: the
+// call is counted with a timestamp that is no text, and a model that is no
+// text is a model not given.
+func TestOneBadMemberDoesNotLoseTheRecord(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	usage := `"usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":1,"cache_creation_input_tokens":1}`
+	write(t, path, `{"type":"assistant","timestamp":12345,"message":{"id":"msg_a","model":"`+fable+`",`+usage+`}}`+"\n"+
+		`{"type":"assistant","timestamp":"2026-11-27T12:00:07.000Z","message":{"id":"msg_b","model":7,`+usage+`}}`+"\n"+
+		`{"type":"assistant","timestamp":"2026-11-27T12:00:09.000Z","message":{"id":8,"model":"`+fable+`",`+usage+`}}`+"\n")
+	res := read(t, path, nil)
+	unsplit := Counts{Calls: 1, Input: 1, Output: 1, CacheRead: 1, CacheWriteUnsplit: 1}
+	wantModels(t, res, map[string]Counts{fable: unsplit, "": unsplit})
+	// The third record has no id that is a text: it is not counted, and
+	// its time is read.
+	if want := time.Date(2026, 11, 27, 12, 0, 9, 0, time.UTC); !res.LastRecord.Equal(want) {
+		t.Fatalf("last record %v, want %v", res.LastRecord, want)
+	}
+}
+
+// A member that the reader keeps is taken as absent when it is over the
+// member cap: here an id, so the record is not counted.
+func TestMemberOverItsCapIsAbsent(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	longID := string(bytes.Repeat([]byte("i"), maxMemberBytes))
+	write(t, path, `{"type":"assistant","message":{"id":"`+longID+`","model":"`+fable+
+		`","usage":{"input_tokens":5,"output_tokens":5,"cache_read_input_tokens":5}}}`+"\n"+call("msg_a", fable))
+	wantModels(t, read(t, path, nil), map[string]Counts{fable: one(1)})
+}
+
+// A line that is longer than the read buffer and within the cap is read
+// whole, and the lines after it too.
+func TestLineLongerThanTheBufferIsCounted(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	long := `{"type":"assistant","message":{"content":"` + string(bytes.Repeat([]byte("x"), 3*readBufferBytes)) +
+		`","id":"msg_long","model":"` + fable + `","usage":{"input_tokens":5,"output_tokens":5,"cache_read_input_tokens":5}}}` + "\n"
+	write(t, path, call("msg_a", fable)+long+call("msg_b", fable))
+	res := read(t, path, nil)
+	wantModels(t, res, map[string]Counts{fable: {Calls: 3, Input: 7, Output: 7, CacheRead: 7, CacheWrite1h: 2}})
+	if res.Files[path].Offset != size(t, path) {
+		t.Fatalf("offset %d, want %d", res.Files[path].Offset, size(t, path))
+	}
+}
+
+// A file that is no transcript of Claude Code (its name has no .jsonl) is
+// read, and has no subagents folder.
+func TestTranscriptWithAnotherName(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "plain")
+	write(t, path, call("msg_a", fable))
+	res := read(t, path, nil)
+	wantModels(t, res, map[string]Counts{fable: one(1)})
+	if len(res.Files) != 1 {
+		t.Fatalf("%d files in the state, want 1", len(res.Files))
+	}
+}
+
+// A symbolic link in the place of the folder that holds the subagents
+// folder is not followed.
+func TestSubagentsBehindASymlinkAreLeftOut(t *testing.T) {
+	dir := t.TempDir()
+	elsewhere := filepath.Join(dir, "elsewhere", "subagents")
+	if err := os.MkdirAll(elsewhere, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(elsewhere, "agent-x.jsonl"), call("msg_x", haiku))
+	path := filepath.Join(dir, "t.jsonl")
+	write(t, path, call("msg_a", fable))
+	if err := os.Symlink(filepath.Join(dir, "elsewhere"), filepath.Join(dir, "t")); err != nil {
+		t.Fatal(err)
+	}
+	wantModels(t, read(t, path, nil), map[string]Counts{fable: one(1)})
+
+	// The same for a link in the place of the subagents folder itself.
+	path = filepath.Join(dir, "u.jsonl")
+	write(t, path, call("msg_a", fable))
+	if err := os.Mkdir(filepath.Join(dir, "u"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(dir, "u", "subagents")); err != nil {
+		t.Fatal(err)
+	}
+	wantModels(t, read(t, path, nil), map[string]Counts{fable: one(1)})
+}
+
+// A subagent file that is a symbolic link is left out, and so is one that
+// is no regular file and one that cannot be read. The rest is counted, the
+// result names each file left out, and the saved state of each is kept.
+func TestSubagentFileThatCannotBeUsedIsLeftOut(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file of mode 000")
+	}
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target.jsonl")
+	write(t, target, call("msg_target", fable))
+
+	path := filepath.Join(dir, "t.jsonl")
+	write(t, path, call("msg_a", fable))
+	sub := filepath.Join(dir, "t", "subagents")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(sub, "agent-1-link.jsonl")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	folder := filepath.Join(sub, "agent-2-folder.jsonl")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(sub, "agent-3-locked.jsonl")
+	write(t, locked, call("msg_locked_1", haiku))
+	real := filepath.Join(sub, "agent-4-real.jsonl")
+	write(t, real, call("msg_s", haiku))
+
+	// A first read, with every file readable, gives the locked file a state.
+	first := read(t, path, map[string]FileState{"another file": {Offset: 7, LastIDs: []string{"msg_x"}}})
+	wantModels(t, first, map[string]Counts{fable: one(1), haiku: one(2)})
+	if want := []string{link, folder}; !reflect.DeepEqual(first.LeftOut, want) {
+		t.Fatalf("left out %v, want %v", first.LeftOut, want)
+	}
+
+	// Each file gets one more call, and then the locked one cannot be read.
+	appendTo(t, path, []byte(call("msg_b", fable)))
+	appendTo(t, locked, []byte(call("msg_locked_2", haiku)))
+	appendTo(t, real, []byte(call("msg_s2", haiku)))
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	second := read(t, path, first.Files)
+	wantModels(t, second, map[string]Counts{fable: one(1), haiku: one(1)})
+	if want := []string{link, folder, locked}; !reflect.DeepEqual(second.LeftOut, want) {
+		t.Fatalf("left out %v, want %v", second.LeftOut, want)
+	}
+	if !reflect.DeepEqual(second.Files[locked], first.Files[locked]) {
+		t.Fatalf("the state of the file that cannot be read: %+v, was %+v", second.Files[locked], first.Files[locked])
+	}
+	// The files that were never read have no state, and the state of a
+	// file that the reader did not meet is kept as it was.
+	if _, ok := second.Files[link]; ok {
+		t.Fatal("the symbolic link has a state")
+	}
+	if got := second.Files["another file"]; !reflect.DeepEqual(got, FileState{Offset: 7, LastIDs: []string{"msg_x"}}) {
+		t.Fatalf("the state of another file: %+v", got)
+	}
+	if len(second.Files) != 4 {
+		t.Fatalf("%d files in the state, want 4: %v", len(second.Files), second.Files)
+	}
+
+	// When it can be read again, its call is counted.
+	if err := os.Chmod(locked, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	third := read(t, path, second.Files)
+	wantModels(t, third, map[string]Counts{haiku: one(1)})
+	if want := []string{link, folder}; !reflect.DeepEqual(third.LeftOut, want) {
+		t.Fatalf("left out %v, want %v", third.LeftOut, want)
+	}
+}
