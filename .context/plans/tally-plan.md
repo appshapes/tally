@@ -606,6 +606,17 @@ continue."). Where one of them differs from a sentence elsewhere in this section
       number; the groups are those of one board, the one of the directory; a title, a tag and a roadmap
       item are what the board says when the report runs, not when the work was done.
 
+Settled on 2026-11-28 at the builder's questions on Step 11:
+
+35. **A key of `sums` is `""` or a work item's number as Tally writes it**: digits alone, no sign, no zero in
+    front, and over 0. A session's file with another key (`abc`, `0`, `0346`, `+346`), or with an entry of
+    `on` whose number is not over 0, is no session file (`ErrNotASession`), as a file with a negative count
+    is. Tally writes no such file, so one that holds it was changed by something else; and a row's number
+    has to be a number.
+36. **An answer of `brigade` with `"ok": true` and an empty id** prints no line, as before Step 11: the work
+    item is taken with no id. The line of point 32 is for an id that was given and is no id.
+37. **In a session's file the member `id` of a sum stands first**, before `seconds`.
+
 ### The commands
 
 - `tally on <number>...`: adds each number to `on`. If `brigade` is on PATH, it first runs
@@ -907,7 +918,8 @@ own sums. Nothing of `internal/reader` changes, and no hook's turn rule.
 - `tally report --json` prints `{"rows": [...]}` in the order of the printed rows; the entry of "no work
   item" has `"number": null`; with no session file it prints `{"rows": []}`.
 - Every test of the steps 1 to 4b passes, changed only where it read `{"sums": ...}` from
-  `tally report --json`. Say in the landing comment which tests were changed, and how.
+  `tally report --json`, held the bytes of a session's file whose sum now has an id, or called
+  `state.Total`. Say in the landing comment which tests were changed, and how.
 - Live, the counting did not change:
   `python3 scripts/experiments/step-3-live-checks/live.py <dir> sonnet ABCDEG` gives what step 3 asks of
   those cases, within step 3's bounds.
@@ -916,8 +928,8 @@ own sums. Nothing of `internal/reader` changes, and no hook's turn rule.
   Put the two lines in the landing comment, with the ids' first 8 characters. Where no such machine is at
   hand, say so; the tests then stand alone.
 
-**Stop and ask if** a test of an earlier step fails for a reason other than the shape of
-`tally report --json`; or a session's file would need a new `"v"`.
+**Stop and ask if** a test of an earlier step fails for a reason other than the three of the line above; or
+a session's file would need a new `"v"`.
 
 ### Step 12. The report by roadmap item, tag and model (work item 540, the owner's "A")
 
