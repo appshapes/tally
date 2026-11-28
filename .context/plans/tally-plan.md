@@ -821,9 +821,22 @@ and 3, and the comments on the work item) and the facts of experiment E5:
       5. The binary's place is `$HOME/.local/state/tally/bin/<version>/tally`. When it is there and can be
          run, the launcher runs it. That is all a warm call costs.
       6. **A cold call of a hook never waits.** `hook SessionStart` starts the download in the
-         background, with its three standard streams closed, prints nothing and exits 0. Every other
-         hook prints nothing and exits 0. So the first session after an install counts from the first
-         hook that finds the binary, and such a session is not counted from its start.
+         background, with its three standard streams on `/dev/null`, prints the start line and exits
+         0. Every other hook prints nothing and exits 0.
+         - **The start line** is what the binary's `SessionStart` hook prints for a session that is on
+           nothing (point 30), byte for byte: the one JSON object and a newline. The launcher holds it
+           as a literal, and a test holds the two equal.
+         - It is printed when this call started the download, and when it found one running (a lock
+           that is new). Where the launcher cannot go on (line 8), a hook prints nothing.
+         - Why (found on 2026-11-28 by the reviewing session that took the review over, before the
+           build; until then this line said "prints nothing"): only the `SessionStart` hook tells the
+           model about Tally, and without the line Sonnet 5.5 and Opus 5.5 never run `tally on` (E3).
+           The first session after an install, and the first after every update, would have been a
+           whole session on no work item. With the line the model runs `tally on` as in any session,
+           and that command waits for the download when it is not done (line 7).
+         - So the first session after an install or an update is told at its start, and it counts from
+           the first hook that finds the binary. It is not counted from its start, so it has no total
+           of Claude Code's (point 46).
       7. **A cold call of a command downloads and then runs.** The download: the asset's line must be in
          `checksums.txt`, or nothing is fetched; then
          `curl -fsSL --proto =https --tlsv1.2 --max-time 120` from
@@ -1556,9 +1569,15 @@ their own, with a `HOME` of their own and a `PATH` that holds stand-ins for `cur
   does not call `curl`.
 - A file that does not match its checksum: exit 1, one line, nothing in the binary's place, no file left
   beside it. An asset that `checksums.txt` does not name: exit 1, one line, and `curl` is not called.
-- A cold cache and `hook SessionStart`: it exits 0 with no output in under one second while the stand-in
-  for `curl` takes three; afterwards the binary is in its place. `hook Stop` on a cold cache: exit 0, no
-  output, and `curl` is not called.
+- A cold cache and `hook SessionStart`: it exits 0 in under one second while the stand-in for `curl`
+  takes three; its stdout is the start line, the same bytes that the binary's `SessionStart` hook prints
+  for a session that is on nothing, and its stderr is empty; afterwards the binary is in its place.
+  `hook Stop` on a cold cache: exit 0, no output, and `curl` is not called.
+- A cold cache and `hook SessionStart` with a lock that is new: the start line, exit 0, and `curl` is not
+  called.
+- `hook SessionStart` where the launcher cannot go on prints nothing and exits 0: with `0.0.0` and no
+  pointer, with `SunOS sun4u`, with no `curl` on `PATH`, with an asset that `checksums.txt` does not
+  name, and with `HOME` not set.
 - Two commands at once on a cold cache: `curl` is called one time, and both run the binary.
 - A lock directory that is eleven minutes old is taken over. With a lock that is new, a command waits, and
   runs the binary when the test puts it into its place.
