@@ -13,9 +13,15 @@ them is [ADR 0001](../../docs/decisions/0001-keep-time-and-tokens-per-work-item-
    shown on the running thing, and its output is in a comment on the step's work item: 538 for the first
    version, and for a later step the one that section 7 names.
 3. Where this plan is silent, unclear or wrong, stop and ask. Do not design around it. Write to the owner's
-   session `reviewer-session-usage-rjae` with `brigade send`, or ask the owner, and wait.
+   reviewing session with `brigade send`, or ask the owner, and wait. That session was
+   `reviewer-session-usage-rjae` until 2026-11-28. Since the hand-over of that day it is
+   `reviewer-session-usage-2-rjae`: before the first message to it, see on the roster that the session of
+   that name is the owner's. Every "the owner's session" and "the reviewing session" below means the one
+   that reviews at the time.
 4. Build only what the step names. No option, flag, file or command that this plan does not name.
-5. A fact in section 3 is marked **seen** (measured on 2026-11-27, Claude Code 2.1.332; most of them in
+5. The reviewing session's own checks are in `scripts/review/`, with a page that says what each does. A
+   review tries what a step's list does not name, on the built command.
+6. A fact in section 3 is marked **seen** (measured on 2026-11-27, Claude Code 2.1.332; most of them in
    [experiment E1](../../docs/experiments/E1-what-a-hook-sees.md)), **documented** (Claude Code's
    documentation, read that day) or **not known**.
 
