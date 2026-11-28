@@ -98,8 +98,9 @@ type Session struct {
 	// file or gave a file that a command made its baseline. A record that
 	// is older is of a session before this one, and is passed over.
 	CountedFrom time.Time `json:"counted_from,omitzero"`
-	// StoppedAt is the time at which a Stop last closed a turn. A Stop
-	// that another plugin's hook turned back counts from it.
+	// StoppedAt is the time of the last Stop that closed a turn or found
+	// none, moved forward by the waits read since. A Stop that another
+	// plugin's hook turned back counts from it.
 	StoppedAt time.Time                   `json:"stopped_at,omitzero"`
 	Files     map[string]reader.FileState `json:"files"`
 	On        []WorkItem                  `json:"on"`

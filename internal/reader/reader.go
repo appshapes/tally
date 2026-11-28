@@ -139,8 +139,9 @@ type Result struct {
 	// Files has the state to save: every entry of the saved state, with
 	// the entries of the files read now replaced.
 	Files map[string]FileState
-	// LastRecord is the newest timestamp of any record read now. It is the
-	// zero time when no record with a timestamp was read.
+	// LastRecord is the newest timestamp read now of a record of the
+	// model's work: a record of type assistant, or a tool's result. It is
+	// the zero time when no such record with a timestamp was read.
 	LastRecord time.Time
 	// LeftOut has the paths of the subagent files that could not be used
 	// now: a symbolic link, no regular file, or one that could not be
@@ -461,7 +462,9 @@ type record struct {
 	// The two members of a tool's result that say a person answered.
 	PermissionDecision  member `json:"permissionDecision"`
 	ToolDenialBeforeRun member `json:"toolDenialBeforeRun"`
-	Message             *struct {
+	// The mark of a tool's result among the records of type user.
+	SourceToolAssistantUUID member `json:"sourceToolAssistantUUID"`
+	Message                 *struct {
 		ID    member `json:"id"`
 		Model member `json:"model"`
 		Usage member `json:"usage"`
@@ -502,10 +505,15 @@ func (fr *fileReader) apply(line []byte) {
 		// before this one. It is passed over whole.
 		return
 	}
-	if dated && at.After(fr.lastRecord) {
+	// Only the model's work moves the time: a record of type assistant, and
+	// a tool's result. Claude Code writes dated records while nobody works:
+	// a summary when the member is away, a local command, a queued prompt.
+	kind := rec.Type.text()
+	worked := kind == typeAssistant || (kind == typeUser && rec.SourceToolAssistantUUID.text() != "")
+	if dated && worked && at.After(fr.lastRecord) {
 		fr.lastRecord = at
 	}
-	switch rec.Type.text() {
+	switch kind {
 	case typeAssistant:
 		// The newest one: a record that is dated before one already read
 		// does not move the call's time back.

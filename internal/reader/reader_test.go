@@ -377,22 +377,43 @@ func TestTranscriptThatIsNotThereOrNoFile(t *testing.T) {
 	}
 }
 
-// The time returned is the newest timestamp read, also when the newest
-// record is not the last line. A record that is not counted gives its time
-// too; a timestamp that does not parse changes nothing.
-func TestTimeIsTheNewestTimestampRead(t *testing.T) {
+// The time returned is the newest timestamp read of a record of the
+// model's work, also when that record is not the last line: a record of
+// type assistant, counted or not, and a record of type user that has a
+// sourceToolAssistantUUID. No other record moves it, and a timestamp that
+// does not parse changes nothing.
+func TestTimeIsTheNewestTimestampOfTheModelsWork(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "t.jsonl")
-	write(t, path, `{"type":"user","timestamp":"2026-11-27T12:00:05.000Z"}`+"\n"+
-		`{"type":"assistant","timestamp":"2026-11-27T12:00:20.000Z","message":{"id":"msg_refused","model":"`+fable+`","usage":{"input_tokens":-1}}}`+"\n"+
-		`{"type":"user","timestamp":"2026-11-27T12:00:30.250Z"}`+"\n"+
-		`{"type":"user","timestamp":"2026-11-27T12:00:10.000Z"}`+"\n"+
-		`{"type":"user","timestamp":"not a time"}`+"\n"+
-		`{"type":"user"}`+"\n")
+	write(t, path, callAt("msg_a", "12:00:10.000")+
+		rec("system", "12:03:20.000", `,"subtype":"away_summary"`)+
+		rec("user", "12:05:00.000", `,"message":{"role":"user","content":"a prompt"}`)+
+		rec("user", "12:05:01.000", `,"sourceToolAssistantUUID":""`)+
+		rec("user", "12:05:02.000", `,"sourceToolAssistantUUID":7`)+
+		rec("attachment", "12:05:10.000", ""))
 	res := read(t, path, nil)
-	if want := time.Date(2026, 11, 27, 12, 0, 30, 250e6, time.UTC); !res.LastRecord.Equal(want) {
+	if want := time.Date(2026, 11, 27, 12, 0, 10, 0, time.UTC); !res.LastRecord.Equal(want) {
+		t.Fatalf("last record %v, want %v", res.LastRecord, want)
+	}
+	// A tool's result at second 20 moves it to 20; it is not the last line.
+	appendTo(t, path, []byte(rec("user", "12:00:20.250", `,"sourceToolAssistantUUID":"a-1"`)+rec("user", "12:00:15.000", `,"sourceToolAssistantUUID":"a-1"`)+
+		rec("system", "12:09:00.000", "")+rec("user", "not a time", `,"sourceToolAssistantUUID":"a-1"`)))
+	res = read(t, path, res.Files)
+	if want := time.Date(2026, 11, 27, 12, 0, 20, 250e6, time.UTC); !res.LastRecord.Equal(want) {
+		t.Fatalf("last record %v, want %v", res.LastRecord, want)
+	}
+	// An assistant record that is not counted gives its time too.
+	appendTo(t, path, []byte(rec("assistant", "12:00:30.000", `,"message":{"id":"msg_refused","model":"`+fable+`","usage":{"input_tokens":-1}}`)))
+	res = read(t, path, res.Files)
+	if want := time.Date(2026, 11, 27, 12, 0, 30, 0, time.UTC); !res.LastRecord.Equal(want) {
 		t.Fatalf("last record %v, want %v", res.LastRecord, want)
 	}
 	wantModels(t, res, map[string]Counts{})
+	// With nothing of the model's work read, there is no time.
+	other := filepath.Join(t.TempDir(), "t.jsonl")
+	write(t, other, rec("user", "12:00:05.000", "")+rec("system", "12:00:06.000", ""))
+	if res := read(t, other, nil); !res.LastRecord.IsZero() {
+		t.Fatalf("with no record of the model's work: %v", res.LastRecord)
+	}
 }
 
 // A member of the wrong type does not lose the rest of its record: the

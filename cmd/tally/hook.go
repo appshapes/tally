@@ -132,18 +132,16 @@ func (a app) runHook(event string) error {
 	err = dir.Update(sessionID, func(s *state.Session, isNew bool) error {
 		// The reading comes first, then the turn rule.
 		now := a.now()
-		var reading state.Reading
 		if isNew {
 			// A session with no file has no reading yet: what it spent
 			// before now is no work item's.
-			reading.LeftOut = s.Baseline(transcript, now)
+			leftOut = s.Baseline(transcript, now)
 		} else {
 			var err error
-			if reading, err = s.Read(transcript, now); err != nil {
+			if leftOut, err = s.Read(transcript, now); err != nil {
 				return err
 			}
 		}
-		leftOut = reading.LeftOut
 		switch event {
 		case eventSessionStart:
 			// Only a new process closes a turn that was left open. A
@@ -155,7 +153,7 @@ func (a app) runHook(event string) error {
 		case eventUserPromptSubmit:
 			s.Prompt(now)
 		case eventStop:
-			s.Stop(now, tasks, turnedBack, reading.Waited)
+			s.Stop(now, tasks, turnedBack)
 		case eventSessionEnd:
 			s.End(now)
 		}

@@ -38,40 +38,34 @@ func (s *Session) Baseline(transcript string, now time.Time) (leftOut []string) 
 	return nil
 }
 
-// Reading is what one reading gave beside the counts.
-type Reading struct {
-	// LeftOut has the subagent files that could not be used.
-	LeftOut []string
-	// Waited is the time that tool calls waited for a person.
-	Waited time.Duration
-}
-
 // Read is the reading of a hook or of a command. It saves the
 // transcript's path, reads what was written since the last reading, and
 // adds the counts to the work items the session is on. For a file that a
-// command made it is the baseline, and counts nothing. On an error the
-// session is as it was.
-func (s *Session) Read(transcript string, now time.Time) (Reading, error) {
+// command made it is the baseline, and counts nothing. It gives the
+// subagent files that were left out. On an error the session is as it was.
+func (s *Session) Read(transcript string, now time.Time) (leftOut []string, err error) {
 	if !utf8.ValidString(transcript) {
-		return Reading{}, reader.ErrPath
+		return nil, reader.ErrPath
 	}
 	if s.Unread {
-		return Reading{LeftOut: s.Baseline(transcript, now)}, nil
+		return s.Baseline(transcript, now), nil
 	}
 	res, err := reader.Read(transcript, s.Files, s.CountedFrom)
 	if err != nil {
-		return Reading{}, err
+		return nil, err
 	}
 	s.TranscriptPath = transcript
 	s.Add(res)
-	return Reading{LeftOut: res.LeftOut, Waited: res.Waited}, nil
+	return res.LeftOut, nil
 }
 
 // Add adds one reading: the counts go to each work item the session is on,
 // in equal shares, or to "no work item" with nothing on. They are added
 // whether a turn is open or not. The files' states and the newest time
 // read are saved. The time that calls waited for a person is added to the
-// open turn's; with no turn open it is dropped.
+// open turn's. With no turn open and a Stop's time kept, it moves that
+// time forward, so that a Stop that follows a turn-back does not count it.
+// With neither it is dropped.
 func (s *Session) Add(res reader.Result) {
 	for model, counts := range res.Models {
 		for i, key := range s.keys() {
@@ -87,8 +81,12 @@ func (s *Session) Add(res reader.Result) {
 	if t := second(res.LastRecord); !res.LastRecord.IsZero() && t.After(s.LastRecordAt) {
 		s.LastRecordAt = t
 	}
-	if s.Turn != nil && res.Waited > 0 {
+	switch {
+	case res.Waited <= 0:
+	case s.Turn != nil:
 		s.Turn.WaitedMS += res.Waited.Milliseconds()
+	case !s.StoppedAt.IsZero():
+		s.StoppedAt = s.StoppedAt.Add(res.Waited)
 	}
 }
 
@@ -145,13 +143,18 @@ type Task struct {
 // turnedBack is the input's stop_hook_active: another plugin's hook turned
 // the Stop before this one back, and the model went on with no prompt. A
 // Stop like that, which finds no turn open, adds the seconds since the
-// Stop before it, less the time this reading's calls waited for a person.
-func (s *Session) Stop(now time.Time, background []Task, turnedBack bool, waited time.Duration) {
+// time the session kept. A Stop that finds no turn open and was not
+// turned back adds nothing and keeps now: the time before it is no
+// turned-back part.
+func (s *Session) Stop(now time.Time, background []Task, turnedBack bool) {
 	if s.Turn == nil {
-		if turnedBack && !s.StoppedAt.IsZero() {
-			s.addSeconds(wholeSeconds(second(now).Sub(s.StoppedAt) - waited))
-			s.StoppedAt = second(now)
+		if turnedBack && s.StoppedAt.IsZero() {
+			return
 		}
+		if turnedBack {
+			s.addSeconds(wholeSeconds(second(now).Sub(s.StoppedAt)))
+		}
+		s.StoppedAt = second(now)
 		return
 	}
 	for _, task := range background {

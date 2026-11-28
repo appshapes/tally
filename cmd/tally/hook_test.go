@@ -74,7 +74,7 @@ func TestHooksCountTurnsAndNotTheWait(t *testing.T) {
 	// after the prompt's own reading: the reading comes before the rule.
 	w.at(760)
 	w.fire("UserPromptSubmit", in)
-	appendTo(t, transcript, `{"type":"user","timestamp":"2026-11-27T12:12:55.000Z"}`+"\n")
+	appendTo(t, transcript, `{"type":"user","sourceToolAssistantUUID":"a-1","timestamp":"2026-11-27T12:12:55.000Z"}`+"\n")
 	w.at(790)
 	w.fire("UserPromptSubmit", in)
 	if s := w.session(); s.Sums["346"].Seconds != 165 {
@@ -85,7 +85,7 @@ func TestHooksCountTurnsAndNotTheWait(t *testing.T) {
 	// record: an Esc in a turn, an hour of nothing, then the session's end.
 	w.at(800)
 	w.fire("UserPromptSubmit", in)
-	appendTo(t, transcript, `{"type":"user","timestamp":"2026-11-27T12:13:30.000Z"}`+"\n")
+	appendTo(t, transcript, `{"type":"user","sourceToolAssistantUUID":"a-1","timestamp":"2026-11-27T12:13:30.000Z"}`+"\n")
 	w.at(4420)
 	w.fire("SessionEnd", in)
 	s = w.session()
@@ -116,7 +116,7 @@ func TestHookTurnRulesFromTheInput(t *testing.T) {
 	}
 
 	// A compaction in the turn only reads: the turn stays open.
-	appendTo(t, transcript, `{"type":"user","timestamp":"2026-11-27T12:00:50.000Z"}`+"\n")
+	appendTo(t, transcript, `{"type":"user","sourceToolAssistantUUID":"a-1","timestamp":"2026-11-27T12:00:50.000Z"}`+"\n")
 	w.at(55)
 	w.fire("SessionStart", input(transcript, `,"source":"compact"`))
 	if s := w.session(); s.Turn == nil || !s.Turn.StartedAt.Equal(t0) || !s.LastRecordAt.Equal(t0.Add(50*time.Second)) {
@@ -132,7 +132,7 @@ func TestHookTurnRulesFromTheInput(t *testing.T) {
 	// session is resumed a day later: the turn is closed at the last record.
 	w.at(100)
 	w.fire("UserPromptSubmit", in)
-	appendTo(t, transcript, `{"type":"user","timestamp":"2026-11-27T12:02:05.000Z"}`+"\n")
+	appendTo(t, transcript, `{"type":"user","sourceToolAssistantUUID":"a-1","timestamp":"2026-11-27T12:02:05.000Z"}`+"\n")
 	w.at(86500)
 	w.fire("SessionStart", input(transcript, `,"source":"resume"`))
 	if s := w.session(); s.Turn != nil || s.Sums["346"].Seconds != 95 {
@@ -394,7 +394,7 @@ func TestStopThatAnotherHookTurnedBack(t *testing.T) {
 		}
 		if name == "turned back, a wait" {
 			// A call of the turned-back part waited 6 seconds for a person.
-			appendTo(t, transcript, stamped("msg_asks", 2)+`{"type":"user","timestamp":"2026-11-27T12:00:08.000Z","toolDenialBeforeRun":true}`+"\n")
+			appendTo(t, transcript, stamped("msg_asks", 2)+`{"type":"user","sourceToolAssistantUUID":"a-1","timestamp":"2026-11-27T12:00:08.000Z","toolDenialBeforeRun":true}`+"\n")
 		}
 		w.at(11)
 		w.fire("Stop", input(transcript, c.second))
@@ -435,5 +435,40 @@ func TestHookPassesOverTheSessionBefore(t *testing.T) {
 	other.fire("UserPromptSubmit", input(filepath.Join(other.home, "t.jsonl"), ""))
 	if s := other.session(); !s.CountedFrom.Equal(t0.Add(50 * time.Second)) {
 		t.Fatalf("after its first hook: counted_from %v", s.CountedFrom)
+	}
+}
+
+// A call at second 10, then a record of type system at second 200 and a
+// record of type user with no sourceToolAssistantUUID at second 300:
+// last_record_at is second 10, and the next prompt closes a turn that was
+// open there. A record of type user with a sourceToolAssistantUUID at
+// second 20 moves it to 20.
+func TestOnlyTheModelsWorkMovesTheLastRecord(t *testing.T) {
+	w := newWorld(t)
+	transcript := filepath.Join(w.home, "t.jsonl")
+	in := input(transcript, "")
+	w.fire("SessionStart", input(transcript, `,"source":"startup"`))
+	w.ok("on", "346")
+	w.at(0)
+	w.fire("UserPromptSubmit", in)
+	// The member presses Esc after the call. Then Claude Code writes records
+	// while nobody works.
+	appendTo(t, transcript, stamped("msg_a", 10)+
+		`{"type":"system","subtype":"away_summary","timestamp":"2026-11-27T12:03:20.000Z"}`+"\n"+
+		`{"type":"user","timestamp":"2026-11-27T12:05:00.000Z","message":{"role":"user","content":"a queued prompt"}}`+"\n"+
+		`{"type":"attachment","timestamp":"2026-11-27T12:05:10.000Z"}`+"\n")
+	w.at(400)
+	w.fire("UserPromptSubmit", in)
+	s := w.session()
+	if !s.LastRecordAt.Equal(t0.Add(10*time.Second)) || s.Sums["346"].Seconds != 10 {
+		t.Fatalf("last_record_at %v, %d seconds; want second 10 and 10 seconds", s.LastRecordAt, s.Sums["346"].Seconds)
+	}
+	// A tool's result at second 420 of this turn moves it.
+	appendTo(t, transcript, `{"type":"user","sourceToolAssistantUUID":"a-1","timestamp":"2026-11-27T12:07:00.000Z"}`+"\n")
+	w.at(500)
+	w.fire("SessionEnd", in)
+	s = w.session()
+	if !s.LastRecordAt.Equal(t0.Add(420*time.Second)) || s.Sums["346"].Seconds != 30 {
+		t.Fatalf("after a tool's result: last_record_at %v, %d seconds; want second 420 and 30 seconds", s.LastRecordAt, s.Sums["346"].Seconds)
 	}
 }

@@ -315,7 +315,7 @@ func TestFileThatACommandMadeIsUnread(t *testing.T) {
 	}
 	appendTo(t, transcript, call("msg_after"))
 	w.now = t0.Add(60 * time.Second)
-	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil, false, 0) })
+	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil, false) })
 	s := w.session()
 	if got := s.Sums["346"].Models[fable]; got.Calls != 1 || got.Input != 500 || s.Sums["346"].Seconds != 30 {
 		t.Fatalf("346 has %+v and %d seconds, want one call, input 500, 30 seconds", got, s.Sums["346"].Seconds)
@@ -348,7 +348,7 @@ func TestOnAndOffSettleFirst(t *testing.T) {
 
 	appendTo(t, transcript, stamped("msg_for_349_a", 200)+stamped("msg_for_349_b", 230))
 	w.now = t0.Add(240 * time.Second)
-	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil, false, 0) })
+	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil, false) })
 	s = w.session()
 	if got := s.Sums["346"]; got.Seconds != 170 || got.Models[fable].Input != 1000 {
 		t.Fatalf("346 at the end: %+v", got)
@@ -521,7 +521,7 @@ func TestCommandThatWaitedAtItsOwnDialog(t *testing.T) {
 	answer := `{"type":"user","timestamp":"` + t0.Add(3610*time.Second).Format("2006-01-02T15:04:05.000Z") + `","permissionDecision":{"decision":"accept","source":"user_temporary"}}` + "\n"
 	appendTo(t, transcript, answer+stamped("msg_after", 3615))
 	w.now = t0.Add(3620 * time.Second)
-	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil, false, 0) })
+	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil, false) })
 	s = w.session()
 	if s.Sums["346"].Seconds != 10 || s.Sums[state.NoWorkItem].Seconds != 10 {
 		t.Fatalf("346 has %d seconds and no work item %d; want 10 and 10", s.Sums["346"].Seconds, s.Sums[state.NoWorkItem].Seconds)

@@ -183,28 +183,28 @@ func (a app) off(words []string) int {
 // the tokens to the old set, and to cut an open turn at the newest record
 // read; it needs the transcript's path, which a hook saved.
 func (a app) change(id string, dir state.Dir, set func(*state.Session)) int {
-	var now []state.WorkItem
+	var onNow []state.WorkItem
 	err := dir.Update(id, func(s *state.Session, isNew bool) error {
 		if isNew {
 			s.Unread = true
 		}
 		if s.TranscriptPath != "" && !s.Unread {
 			now := a.now()
-			reading, err := s.Read(s.TranscriptPath, now)
+			leftOut, err := s.Read(s.TranscriptPath, now)
 			if err != nil {
 				return err
 			}
-			a.sayLeftOut(reading.LeftOut)
+			a.sayLeftOut(leftOut)
 			s.Cut(now)
 		}
 		set(s)
-		now = s.On
+		onNow = s.On
 		return nil
 	})
 	if err != nil {
 		return a.fail(err)
 	}
-	fmt.Fprintln(a.stdout, onLine(now))
+	fmt.Fprintln(a.stdout, onLine(onNow))
 	return exitOK
 }
 
