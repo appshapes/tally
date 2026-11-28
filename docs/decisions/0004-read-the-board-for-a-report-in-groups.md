@@ -1,6 +1,6 @@
 # 0004. Read the board's listing and roadmap for a report in groups
 
-- **Status:** Accepted; superseded in part by 0005
+- **Status:** Accepted; superseded in part by 0005 and 0006
 - **Date:** 2026-11-28
 - **Supersedes:** none
 

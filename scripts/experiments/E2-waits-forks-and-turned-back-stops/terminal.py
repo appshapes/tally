@@ -115,11 +115,18 @@ def main():
     tmux("kill-server")
     subprocess.run(TMUX + ["new-session", "-d", "-s", "e2", "-x", "170", "-y", "50",
                            "%s %s; sleep 600" % (os.path.join(HERE, "terminal.sh"), out)])
-    # A folder that Claude Code has not seen asks whether it is trusted: the second choice is yes.
+    # A folder that Claude Code has not seen asks whether it is trusted: the second choice is yes. The key
+    # Enter is sent only when the pane shows the mark in front of that choice: a Down that came too early is
+    # lost, and Enter on the first choice ends Claude Code.
     for _ in range(40):
         time.sleep(0.5)
         if "trust" in pane():
-            key("Down"); time.sleep(0.5); key("Enter")
+            for _ in range(20):
+                if any(line.lstrip().startswith("❯") and "Yes" in line for line in pane().splitlines()):
+                    key("Enter")
+                    break
+                key("Down")
+                time.sleep(0.5)
             break
         if log.count("SessionStart"):
             break

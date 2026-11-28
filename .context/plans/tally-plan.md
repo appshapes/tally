@@ -557,9 +557,12 @@ continue."). Where one of them differs from a sentence elsewhere in this section
       open, 116 closed, 18 roadmap items; 56, 41 and 23 KB.
     - **The board is there** when all three answers are JSON with `"ok": true` and the list named above.
       With no `brigade` on PATH, or when one answer is anything else (no team, no board, a timeout, no
-      JSON, an answer cut at the cap): there is no board. Then the command prints what `tally report`
-      prints, byte for byte, and on stderr the one line
-      `tally: brigade gave no board; the groups are missing`, and exits 0.
+      JSON, an answer cut at the cap): there is no board. Then the command prints the rows of
+      `tally report` and its last line, byte for byte, and on stderr the one line
+      `tally: brigade gave no board; the groups are missing`, and exits 0. (Until Step 9b that was all
+      that `tally report` prints. Since then `tally report` also prints Claude Code's own total, and a
+      report in groups prints nothing of it, with a board or with none: point 46 holds, and ADR 0006
+      supersedes ADR 0004 in this.)
     - **Which board.** The board is the one that `brigade` gives the session that runs the command: the
       board of the session's team, which is the team of the directory the session started in, whatever
       the directory of the command. Outside a session there is no board: `brigade work-item` answers
@@ -1421,6 +1424,20 @@ taken out, in `modelLine`, because a record's model name is kept as it came. The
 Then work item 541 is done: write the landing comment and move it to the board's list for finished work.
 Closing it is the owner's.
 
+**Built on 2026-11-28** by Frank's session, on Frank's own word for the step (commit c50a3a2), and reviewed
+that day by the owner's session. The build holds every line. The review read the change and ran the gate,
+and ran E2's `terminal.py` once more on this build: a session that ended with `/clear` and the session after
+it. `tally report` printed the three blocks for the two, and each number of them is what the review worked
+out by itself from the two transcripts: the newest records added, the calls counted by hand added, and the
+one less the other. The session's own model had 1,292 output tokens by Claude Code's count and 385 in the
+transcripts; the small model had 48 that no transcript shows. `tally report <number>`, `--by model`,
+`--by tag` and `tally` printed nothing of it. The builder's findings stand as built: `--json` of the plain
+report always has `claude_code`; a model with no clean name prints as `model not given`, last; a session
+whose record has no model is a session with a total; a model line's cache write stops at the largest
+number. One of them was a fault of the plan: points 34 and 46 disagreed on what a report in groups prints
+with no board. Point 46 holds, point 34 says so now, and the two decision records name each other.
+**Work item 541 is done** and in the board's list for finished work; closing it is the owner's.
+
 ## 6. What to carry over from Brigade's removed build
 
 The build is in `appshapes/brigade` at commit 57b659c8. Read a file with `git show 57b659c8:<path>` in a
@@ -1469,8 +1486,8 @@ have no word.
      the whole session, so no difference from a record before is taken; a forked session's record holds
      its parent's tokens too, so such a session has no total; and at `/clear` the record comes after the
      last hook, so a report reads an ended session once more. Section 4, point 46; Steps 9a and 9b of
-     section 5. Only Tally changes: the owner agreed on that condition. Step 9a is built and reviewed
-     (2026-11-28); Step 9b is next.
+     section 5. Only Tally changes: the owner agreed on that condition. Both steps are built and
+     reviewed (2026-11-28): work item 541 is done.
    - The record's cost in US dollars, and the status line's, have no word.
 10. **Work-item changes inside a part that a `Stop` hook turned back** (section 4, point 28): keep the parts
     and their sets until a `Stop` with `stop_hook_active` confirms them, and add them then. No word.

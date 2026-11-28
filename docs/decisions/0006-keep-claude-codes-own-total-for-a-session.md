@@ -3,6 +3,10 @@
 - **Status:** Accepted
 - **Date:** 2026-11-28
 - **Supersedes:** none
+- **Corrected:** 2026-11-28: the line above said "none", and that was wrong. This record supersedes ADR 0004
+  in part. ADR 0004 says that with no board a report in groups "prints what `tally report` prints". Since
+  this record `tally report` also prints Claude Code's own total, and a report in groups prints nothing of
+  it: with no board it prints the rows of `tally report` and its last line.
 
 ## Context
 
