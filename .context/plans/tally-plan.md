@@ -617,6 +617,25 @@ Settled on 2026-11-28 at the builder's questions on Step 11:
     item is taken with no id. The line of point 32 is for an id that was given and is no id.
 37. **In a session's file the member `id` of a sum stands first**, before `seconds`.
 
+Settled at the review of Step 11 on 2026-11-28:
+
+38. **When a session's file is read, a sum with no id takes the id that its number has in `on`**, when that
+    one is an id. A file of the first version holds ids in `on` and none in its sums, and a session mostly
+    ends with its work items still on. Without this rule the report gave such a sum a row with no id: the
+    review wrote a file with 777 on, with an id, and its row had none. With it, most of what was counted
+    before Step 11 has its id, and Step 12 matches it to a board by that id and not by its number. It is
+    Step 11b. A sum that has an id keeps it, and "no work item" never has one, as in point 32.
+39. **An answer with `"ok": true` is never "not found".** `not_found` refuses a number only in an answer with
+    `"ok": false`. (The builder's finding: an answer with `"ok": true`, an id that is no id and that error
+    code was refused with exit 2. Brigade sends no such answer today.)
+40. **A row's seconds stop at the largest number**, as a count does, and never wrap. A session's own sum is
+    not guarded so: no use reaches it, and a file with a negative sum is refused when it is read.
+41. **Two entries of one number in `on`** are read as they are. Tally writes no such file. The shares then go
+    to one sum and add up to the whole, so no rule refuses it.
+42. **A checkout that is not joined to its team** gets no answer from `brigade`: every sum of its sessions
+    has no id, and the one sign is the line on stderr at `tally on`. It is the limit of point 33, and the
+    README says so when Tally is released (step 5).
+
 ### The commands
 
 - `tally on <number>...`: adds each number to `on`. If `brigade` is on PATH, it first runs
@@ -931,6 +950,29 @@ own sums. Nothing of `internal/reader` changes, and no hook's turn rule.
 **Stop and ask if** a test of an earlier step fails for a reason other than the three of the line above; or
 a session's file would need a new `"v"`.
 
+**Built on 2026-11-28** by Frank's session (commit 7d32d56) and reviewed that day by the owner's session. The
+build holds every line above but the live line with two boards, which was not run: at Frank's word no test
+session runs in the other team's repository. The review stood in for it on the built command, with two
+stand-ins for `brigade` that give two ids for one number: two rows, a third for a session with no `brigade`,
+two ids that begin alike printed whole, and the rows equal to the files in seconds and tokens. And one real
+session on this machine, on the team's board: `on` and the sum of 540 hold the id that the builder's machine
+has for it. What the review found is point 38, and it is Step 11b.
+
+### Step 11b. A sum with no id takes the id of `on` when the file is read (work item 540)
+
+**Do.** Point 38 of section 4, in `internal/state`, where a session's file is read, after its ids were
+checked. Nothing else.
+
+**Done when** `make check` passes with a test for each line below.
+
+- A file with 777 in `on` with an id, and a sum of 777 with none: `tally report 777 --json` gives the row
+  that id. After a hook of that session the file holds the id in the sum.
+- A file whose sum of 777 has an id, and whose `on` says another id for 777: the sum keeps its own.
+- A file whose entry of `on` has no id, or one that is no id: the sum stays with none.
+- A file with a sum of "no work item" and something on: that sum has no id after the read.
+
+It is one commit, built right before Step 12. No review is waited for between the two: write after Step 12.
+
 ### Step 12. The report by roadmap item, tag and model (work item 540, the owner's "A")
 
 **Do.** Point 34 of section 4, in `cmd/tally`. The collection and the session files do not change. Write
@@ -1038,7 +1080,8 @@ have no word.
     and their sets until a `Stop` with `stop_hook_active` confirms them, and add them then. No word.
 11. **A sum keeps its work item's id** (work item 540; section 4, points 32 and 33; Step 11 of section 5). A
     correction of the first version, found on 2026-11-28: on a machine with the boards of two teams, the
-    sums of two work items with one number were added together.
+    sums of two work items with one number were added together. Built and reviewed on 2026-11-28; Step 11b,
+    one rule more for the files of the first version, goes with Step 12.
 12. **The report by roadmap item, tag and model** (work item 540, the owner's "A"; section 4, point 34;
     Step 12 of section 5).
 13. **The board's counts in that report** (work item 540, the owner's "C"): for each roadmap item and each
@@ -1082,9 +1125,11 @@ comment on the work item named.
 Also ruled that day, on the board: work item 538 is closed, the first version being done; work item 350 stays
 a later step of Tally (step 8); and this session goes on as the reviewing session.
 
-**Open.**
-
 6. **One sentence of `invariants.md`, before step 13.** It says: "Every count comes from the harness's own
-   records." A report that shows the board's counts shows numbers that come from Brigade's listing. The owner
-   ruled step 13 in, and the sentence is his alone to change. It is put to him before step 13's text is
-   written; until then step 13 is not started.
+   records." A report that shows the board's counts shows numbers that come from Brigade's listing. **Ruled
+   on 2026-11-28: the sentence is amended** (comment on work item 540). It becomes, word for word: "Every
+   count of time and tokens comes from the harness's own records. A report may also show how many work items
+   the board has, taken from `brigade` as released and marked as the board's." The change is made in step
+   13's commit and not before it, with a decision record that names that comment.
+
+Nothing of this section is open.
