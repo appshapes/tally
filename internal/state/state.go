@@ -368,6 +368,14 @@ func readSession(path string) (*Session, error) {
 			}
 		}
 	}
+	// A sum with no id takes the id that its number has in `on`. A file of
+	// the first version holds ids in `on` and none in its sums, and a
+	// session mostly ends with its work items still on.
+	for _, item := range s.On {
+		if sum := s.Sums[sumKey(item.Number)]; sum != nil && sum.ID == "" {
+			sum.ID = item.ID
+		}
+	}
 	return &s, nil
 }
 

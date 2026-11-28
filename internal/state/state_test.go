@@ -973,9 +973,9 @@ func TestSumTakesTheIDThatOnGets(t *testing.T) {
 	if s.On[0].ID != idA || s.Sums["346"].ID != idA {
 		t.Fatalf("on %+v, the sum %+v; want the first id in both", s.On, s.Sums["346"])
 	}
-	// An entry that has an id, and a sum of a file from before Step 11 with
-	// none: `on` with another id gives the sum nothing. The sum takes the
-	// entry's id at the next count.
+	// An entry that has an id, and a sum with none: `on` with another id
+	// gives the sum nothing. In memory the sum takes the entry's id at the
+	// next count; a file that is read gives it the id at the read (Step 11b).
 	s.Sums["346"].ID = ""
 	s.SetOn([]WorkItem{{Number: 346, ID: idB}})
 	if s.On[0].ID != idA || s.Sums["346"].ID != "" {
@@ -1050,7 +1050,9 @@ func TestFileOfTheFirstVersion(t *testing.T) {
 	if err := os.WriteFile(path, []byte(first), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if s, err := d.Load("s-1"); err != nil || s.Sums["346"].ID != "" || s.Sums["346"].Models[fable].Input != 40 {
+	// The sum of 346 has no id in the file, and takes the one of `on` when
+	// the file is read (Step 11b).
+	if s, err := d.Load("s-1"); err != nil || s.Sums["346"].ID != idA || s.Sums["349"].ID != "" || s.Sums["346"].Models[fable].Input != 40 {
 		t.Fatalf("the first version's file: %+v, %v", s, err)
 	}
 	if err := d.Update("s-1", func(s *Session, isNew bool) error {
@@ -1210,4 +1212,65 @@ func TestRowSecondsDoNotWrap(t *testing.T) {
 	if rows := Rows(sessions); len(rows) != 1 || rows[0].Seconds != math.MaxInt64 {
 		t.Fatalf("rows %+v, want one row with the largest number of seconds", rows)
 	}
+}
+
+// Step 11b. When a session's file is read, a sum with no id takes the id
+// that its number has in `on`, when that one is an id. A sum that has an
+// id keeps it, and "no work item" never has one.
+func TestSumTakesTheIDOfOnWhenTheFileIsRead(t *testing.T) {
+	d, home := dirIn(t)
+	if err := d.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".local", "state", "tally", "sessions", Key("s-1")+".json")
+	sum := func(id string) string {
+		if id != "" {
+			id = `"id":"` + id + `",`
+		}
+		return `{` + id + `"seconds":9,"models":{}}`
+	}
+	body := `{"v":1,"session_id":"s-1","files":{},"on":[` +
+		`{"number":777,"id":"` + idA + `"},{"number":778,"id":"` + idB + `"},{"number":779,"id":""},{"number":780,"id":"no id"},{"number":781,"id":"` + idA + `"},` +
+		`{"number":783,"id":"` + idA + `"},{"number":784,"id":""},{"number":784,"id":"` + idB + `"}],` +
+		`"sums":{"":` + sum("") + `,"777":` + sum("") + `,"778":` + sum(idA) + `,"779":` + sum("") + `,"780":` + sum("") + `,"782":` + sum("") + `,"783":` + sum("no id") + `,"784":` + sum("") + `}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(when string) {
+		t.Helper()
+		s, err := d.Load("s-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for key, want := range map[string]string{
+			"777": idA, // `on` has an id, the sum had none
+			"778": idA, // the sum has an id, and `on` says another
+			"779": "",  // the entry of `on` has no id
+			"780": "",  // the entry of `on` has one that is no id
+			"782": "",  // the number is not on
+			"783": idA, // the sum's own id is no id: it is read as none first
+			"784": idB, // two entries of one number: the one that has an id
+			"":    "",  // "no work item", with something on
+		} {
+			if got := s.Sums[key].ID; got != want {
+				t.Errorf("%s: the sum of %q has the id %q, want %q", when, key, got, want)
+			}
+		}
+		if s.Sums["781"] != nil {
+			t.Errorf("%s: a sum was made for 781, which has none", when)
+		}
+	}
+	check("at the read")
+	// A hook that adds nothing writes the file: the id is then in the file.
+	if err := d.Update("s-1", func(*Session, bool) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"777":{"id":"`+idA+`","seconds":9,`) || strings.Contains(string(data), `"":{"id"`) {
+		t.Fatalf("the file after a hook: %s", data)
+	}
+	check("after a hook")
 }

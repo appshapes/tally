@@ -782,3 +782,29 @@ func TestTwoBoardsWithOneNumber(t *testing.T) {
 		t.Fatalf("report 346 printed:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+// Step 11b. A file with 777 in `on` with an id, and a sum of 777 with
+// none, as the first version wrote it: `tally report 777 --json` gives the
+// row that id, and after a hook of that session the file holds the id in
+// the sum.
+func TestReportGivesASumTheIDOfOn(t *testing.T) {
+	w := newWorld(t)
+	w.ok("on", "1") // makes Tally's directories
+	path := filepath.Join(w.home, ".local", "state", "tally", "sessions", state.Key("s-1")+".json")
+	body := `{"v":1,"session_id":"s-1","files":{},"on":[{"number":777,"id":"9f3c1a20e06c6189"}],"sums":{"777":{"seconds":120,"models":{}}}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.ok("report", "777", "--json"); got != `{"rows":[{"number":777,"id":"9f3c1a20e06c6189","seconds":120,"models":{}}]}`+"\n" {
+		t.Fatalf("report 777 --json printed %q", got)
+	}
+	if data, _ := os.ReadFile(path); string(data) != body {
+		t.Fatalf("the report wrote the file: %s", data)
+	}
+	// A hook that counts nothing: the session has no turn open.
+	w.hook(filepath.Join(w.home, "t.jsonl"), func(*state.Session) {})
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), `"sums":{"777":{"id":"9f3c1a20e06c6189","seconds":120,`) {
+		t.Fatalf("the file after a hook: %s, %v", data, err)
+	}
+}
