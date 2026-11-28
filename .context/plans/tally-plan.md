@@ -20,10 +20,11 @@ them is [ADR 0001](../../docs/decisions/0001-keep-time-and-tokens-per-work-item-
    that name is Frank's. Every "the owner's session", "the owner's reviewing session" and "the reviewing
    session" below means the one that reviews at the time. **What is the owner's alone did not move with
    the review**: a sentence of `invariants.md`, a change in Brigade, a release, making the repository
-   public, the reading of the repository before that, closing a work item and adding one to the board.
-   The reviewing session does not rule on any of them: it asks him, with
-   `brigade decision --to <his roster label> --card <work item>`, and his answer is a comment on the work
-   item.
+   public, closing a work item and adding one to the board. The reviewing session does not rule on any of
+   them: it asks him, with `brigade decision --to <his roster label> --card <work item>`, and his answer
+   is a comment on the work item. Two things he handed to Frank's side later that day (section 8, point
+   8): the one open question on a sentence of `invariants.md`, which the reviewing session decides, and
+   the reading of the repository before it is public.
 4. Build only what the step names. No option, flag, file or command that this plan does not name.
 5. The reviewing session's own checks are in `scripts/review/`, with a page that says what each does. A
    review tries what a step's list does not name, on the built command.
@@ -915,8 +916,9 @@ and 3, and the comments on the work item) and the facts of experiment E5:
         prints one line that begins `behind:`, with the two versions, and passes: that is the state
         between a release's tag and its last step, and after a release whose workflow failed.
     - **What is the owner's**, and no step does it: to make the repository public, after a session of
-      his has read it for what should not be public; to call the first release; to protect the release
-      tags by a ruleset.
+      Frank's has read it for what should not be public and reported to him (until his word of
+      2026-11-28 the reading was his own session's: section 8, point 8); to call the first release; to
+      protect the release tags by a ruleset.
     - **Not in it**: Windows; a listing in Brigade's marketplace; a signature beside the checksums; a
       way to install with no network. Each needs the owner's word.
 
@@ -1716,8 +1718,9 @@ release writes names the `https` URL.
 **Stop and ask if** Claude Code refuses a `git-subdir` entry where E5's worked.
 
 Then the build of work item 542 is done: write the landing comment and move it to the board's list for
-finished work. **The first release is not part of it.** It is the owner's: his session reads the repository
-for what should not be public and reports to him; he makes the repository public; then he calls
+finished work. **The first release is not part of it.** It is the owner's. Before it, a session of Frank's
+reads the repository for what should not be public and reports to him (section 8, point 8). Then he makes
+the repository public, and then he calls
 `make release version=0.1.0 work_item=<the release's work item>`, and the README's status line changes in
 the commit that names the changelog's section.
 
@@ -1748,8 +1751,9 @@ have no word.
 5. **A release that others can install** (work item 542; after 9a): a launcher that fetches the release's
    binary and checks its checksum, as Brigade's `plugin/bin/brigade` does, the release steps, and a
    marketplace file in this repository. Ruled on 2026-11-28, in comments on work item 542: the repository is
-   public at the first release, which is the owner's own action, after a session of his has read the
-   repository for anything that should not be public; Tally is not listed in Brigade's marketplace; macOS
+   public at the first release, which is the owner's own action, after a session has read the repository
+   for anything that should not be public (his own, as ruled then; a session of Frank's since his word of
+   later that day: section 8, point 8); Tally is not listed in Brigade's marketplace; macOS
    and Linux only. The build makes a release possible and cuts none: a release is the owner's to call.
    Experiment E5 measured how an install takes a plugin's files, and the marketplace pins the plugin to the
    release's commit for it. Section 4, point 47; Steps 5a, 5b and 5c of section 5.
@@ -1839,4 +1843,19 @@ a later step of Tally (step 8); and this session goes on as the reviewing sessio
    541), so that the rule says plainly what is done. The new words are in Step 9a's text, and that step's
    commit carries them with its decision record.
 
-Nothing of this section is open.
+8. **What was still the owner's when the review was handed to Frank's session**, ruled on 2026-11-28, later
+   that day. His session `reviewer-session-usage-2-rjae` had listed four things, and he answered them in
+   order. His words are in quotes, and in comments on the work items named.
+   - The open question on one sentence of `invariants.md`, "no timer, no watcher, no background process",
+     which the launcher's one download in the background does not keep to the letter (point 47, line 6;
+     the question and its three options are a comment on work item 542): "if this is in Brigade then go
+     with your recommendation, if this is in Tally then hand to Frank's session". It is in Tally. So the
+     reviewing session, Frank's `reviewer-session-usage-frank`, decides it. Only this question was handed:
+     every other change to a rule of `invariants.md` stays the owner's alone.
+   - Closing the work items 540 and 541: "close them". They are closed.
+   - Who reads the repository for what should not be public, before it is made public: "Frank's". Making
+     it public and calling the first release stay the owner's.
+   - The work items 543 and 545, which had no word of his: "hand them to Frank for word".
+
+Nothing of this section is open with the owner. The question of point 8's first line is open with the
+reviewing session until it has decided it.
