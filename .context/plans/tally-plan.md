@@ -78,6 +78,8 @@ for the member: at a permission dialog, or at a question the session asks.
 | In a terminal session the turn's last model call is not yet in the transcript when the `Stop` hook runs (11 of 11 turns); in a headless session it is (21 of 21). The next hook reads it. | seen (E2; E1) |
 | A `SubagentStop` with an empty `agent_type` is a call Claude Code makes for itself. It names no file. In a terminal session one follows most `Stop`s by half a second. | seen (step 3; E2) |
 | No hook input and no variable carries tokens or cost. | documented |
+| Claude Code does not wait for a process that a `SessionStart` hook leaves in the background with its three streams on `/dev/null`. In a headless session the hook came back at once, the session ended 7 seconds later, and the background process ended by itself 13 seconds after that, with no signal. | seen (the review of Step 5a, two runs, `scripts/review/step-5a/live.sh background`) |
+| A command that reaches the Bash tool's time limit is not ended: Claude Code moves it to the background, tells the model so, and the command gets no signal and runs to its end. | seen (the review of Step 5a, two runs with a limit of 5 seconds, `live.sh limit`) |
 
 ### What a transcript holds
 
@@ -794,7 +796,8 @@ Settled on 2026-11-28 for step 5, with the owner's rulings of that day on work i
 and 3, and the comments on the work item) and the facts of experiment E5:
 
 47. **A release that others can install.** Only this repository changes. A release is the owner's to call:
-    the steps 5a to 5c make one possible and cut none.
+    the steps 5a to 5c make one possible and cut none (with Step 5a.1, the corrections of the review of
+    Step 5a).
     - **What a member gets.** The plugin's files of the last release's commit, and that release's binary
       from this repository's release page. Nothing of what `master` holds since. Brigade's marketplace
       names its plugin by a path on the default branch, and installs took unreleased skills that way
@@ -816,13 +819,13 @@ and 3, and the comments on the work item) and the facts of experiment E5:
     - **The launcher** is `plugin/bin/tally`, a POSIX `sh` script, committed with mode 100755. The hooks
       and the model's commands run it; it runs the binary. In this order:
       1. It finds its own directory, through symbolic links. `HOME` not set: as in line 8 below.
-      2. **A developer's binary first.** When `$HOME/.local/state/tally/dev-binary` is a regular file
-         whose first line is an absolute path of a regular file that can be run, it runs that file with
-         every argument and its stdin untouched. `make dev-on` builds `bin/tally` and writes the pointer
+      2. **A developer's binary first.** When `$HOME/.local/state/tally/dev-binary` is a regular file,
+         and no symbolic link, whose first line is an absolute path of a regular file that can be run, it
+         runs that file with every argument and its stdin untouched. `make dev-on` builds `bin/tally` and writes the pointer
          with mode 0600; `make dev-off` removes it; `make plugin-dev` is `dev-on` and then
          `claude --plugin-dir plugin`.
-      3. It reads `VERSION`: one line of digits, letters, `.`, `+` and `-`. Anything else, or `0.0.0`: as
-         in line 8, with `tally: not released: run make dev-on in a checkout of the repository`.
+      3. It reads `VERSION`: one line of digits, letters, `.`, `+` and `-`, which begins with a digit or
+         a letter, and with no text in a second line. Anything else, or `0.0.0`: as in line 8, with `tally: not released: run make dev-on in a checkout of the repository`.
       4. The platform, from `uname -sm`: `Darwin` or `Linux`; `arm64` or `aarch64` is `arm64`, `x86_64` or
          `amd64` is `amd64`. Any other: as in line 8.
       5. The binary's place is `$HOME/.local/state/tally/bin/<version>/tally`. When it is there and can be
@@ -864,8 +867,43 @@ and 3, and the comments on the work item) and the facts of experiment E5:
            question). One tool with exact flags, and line 8 when it is not there. `wget` has flags of
            its own and a config file of its own. Not measured: that a plain Debian or Ubuntu desktop
            has no curl. The README's "Install" section says that Tally needs curl (Step 5c).
+         - **Settled by the build of Step 5a, and accepted at its review.** The download holds the lock,
+           so a new file (`.tally.*`) that it finds in the binary's directory is one that a killed
+           download left: it removes it. A command that waits tries the lock again each second: when
+           the other download ended with no binary, the lock is free, and the command fetches by
+           itself. After it took the lock, a command looks for the binary one time more before it
+           fetches.
       8. **When it cannot go on:** a hook prints nothing and exits 0, always. A command prints one line
          on stderr that begins `tally: ` and exits 1.
+      9. **Limits**, measured or read at the review of Step 5a on 2026-11-28. None is built around.
+         - **The lock's age.** `find -mmin +10` takes a lock over from eleven minutes on macOS and from
+           ten minutes with the GNU tools: a lock of ten and a half minutes was kept on macOS and taken
+           over in a Debian container.
+         - **A download that was ended with KILL** leaves its lock and its new file. Until the lock is
+           that old, a `hook SessionStart` prints the start line and fetches nothing, and a command
+           waits its 130 seconds and stops with one line. Measured.
+         - **A signal to the download's shell alone** is obeyed when its `curl` ends, 120 seconds at
+           most; the lock and the new file are removed then. A signal to the whole group ends `curl`
+           too. Measured with TERM.
+         - **Two calls that find one old lock in the same moment** can both take it: the second removes
+           the lock that the first has just made, and then the first's new file. What follows for the
+           first depends on the moment. When its `curl` had already made the file, the first finds no
+           file to check, and a command stops with the line of a file that does not match. When its
+           `curl` had not yet written, `curl` makes the file again, with the mode 0600: the checksum is
+           right, the file goes into the binary's place, and it cannot be run, so that call ends with
+           the shell's own error and the exit code 126. The next cold call then fetches again, because
+           the launcher takes only a file that can be run. Read in the script, and the second case
+           measured by the agent review of this text with curl 8.7.1; the whole race was not run: it
+           needs a lock of that age and two cold calls in one moment.
+         - **`$HOME/.local` and `$HOME/.local/state`** get the mode 0700 when the launcher is the first
+           to make them. Measured.
+         - **The binaries of older versions stay** in `$HOME/.local/state/tally/bin/<version>`. Nothing
+           removes them; the README says where they are (Step 5c).
+         - **The download can outlive its session**: Claude Code does not wait for it, and does not end
+           it when a headless session ends (section 3). So it also runs when no session of that member
+           runs, for two minutes at most.
+         - **A member with no `curl`** is told nothing by a hook: no start line comes, so the model
+           never runs `tally on`. Only a `tally` command prints the line (Step 5c's README).
     - **Nothing else is sent.** The launcher makes one request for one file of this repository's
       release, for each version, and one more only after a fetch that did not put the binary in its
       place. It sends no fact of the member or of a session.
@@ -1653,9 +1691,68 @@ that macOS or a plain Linux does not have.
 Asked and answered on 2026-11-28, before the push (point 47, line 7): curl gets `-q` as its first
 argument; and curl is the one tool the launcher needs to fetch, with no `wget` in its place.
 
+**Reviewed on 2026-11-28** by Frank's session `reviewer-session-usage-frank`, on commit f32bec4. No fault
+was found in what the launcher does, and every "Done when" line holds. Four things are to correct before
+Step 5b starts: Step 5a.1, below. The review, with `scripts/review/step-5a/`:
+
+- The whole change read against point 47. `make check` passes, and ci is green on the commit.
+- The script run with `/bin/sh` (bash 3.2) and `/bin/dash` on macOS, with dash and the GNU tools in a
+  Debian container, and with busybox in an Alpine container, on a stand-in release: a cold
+  `hook SessionStart` with its stdout through a pipe came back in 0.05 seconds while the stand-in for
+  `curl` took three; four seconds later the binary was in its place, the lock and the new file were
+  gone, and no process of the launcher was left, where one ran at the start (counted by its command
+  line; in the containers from `/proc`). The binary and its two directories had the mode 0700.
+- The start line was the binary's own, byte for byte. A file that did not match was removed and not run.
+  A `curl` that failed left nothing. With no `HOME`, with a `HOME` that has a space, through an absolute
+  and a relative symbolic link, and as `tally` with no slash from its own directory: as point 47 says.
+- 20 calls of `hook Stop`, two runs: the launcher adds 9.1 milliseconds on a warm cache and 5.9 with
+  the pointer (medians; the bound is 50).
+- 19 rules of the script broken one at a time: the tests caught 15. The four that no test holds are
+  Step 5a.1's lines 1 to 3.
+- Two facts of Claude Code, measured and now in section 3: it does not wait for the background download,
+  and the Bash tool's time limit does not end a command.
+- The builder's notes a to j: all accepted. Point 47 has the words for the pointer that is no link, the
+  version's first character, the new file that a download removes, and the command that tries the lock
+  again. The sentence of `gates.md` says what the gate runs, and is the builder's to change with the
+  gate. Note j is Step 5b's.
+- The limits are point 47's line 9.
+- **The rule's new words** (section 8, point 8) were held against the built launcher: they say what it
+  does. One fact more for Step 5c's decision record: the fetch can go on after its session has ended.
+- Not checked: a real download, because there is no release; a machine with no `curl`, but for the
+  launcher's own line with no `curl` on `PATH`; the lock's age with busybox.
+
+### Step 5a.1. The corrections of the review of Step 5a (work item 542)
+
+Not a new part of the launcher: four corrections, and no change in what the launcher does. Step 5b does
+not start before this step is reviewed.
+
+**Do.**
+
+1. A test: a TERM to the background download of a cold `hook SessionStart` leaves no new file and no
+   lock, in each shell of the machine. Today the launcher with no signal trap in that download passes
+   every test, and with dash such a download would leave both.
+2. A test: with a lock that is new, a command waits; when the lock goes away with no binary in its place,
+   the command fetches by itself, one call to `curl`, and runs the binary. Today a launcher whose waiting
+   command never tries the lock again passes every test.
+3. A test for the binary that comes into its place in the moment after a call's first look, with a
+   stand-in for `mkdir` on the test's `PATH`. The stand-in acts only on the call that makes the lock,
+   the one whose last argument ends in `.lock`; every other call it hands to the real `mkdir`, by its
+   absolute path. The launcher calls `mkdir` for other directories before that, and a binary put into
+   its place at one of those calls is found by the first look, which proves nothing. One stand-in puts
+   the binary into its place and then fails to make the lock: a `hook SessionStart` runs the binary,
+   and `curl` is not called. A second one puts the binary into its place and then makes the lock: a
+   command runs the binary, and `curl` is not called. Today the launcher without each of the two lines passes every test. If a stand-in for `mkdir`
+   cannot hold one of the two, say so and leave that one: stop and ask.
+4. The script's first comment says "one time for each version". It says what point 47's "Nothing else is
+   sent" says: one request for each version, and one more only after a fetch that did not put the binary
+   in its place.
+
+**Done when** `make check` passes, each of the three tests fails with its rule broken and passes with
+the launcher as it is, and `git diff f32bec4 -- plugin/bin/tally` shows the comment alone.
+
 ### Step 5b. The release's build, script and workflow (work item 542)
 
-Not before Step 5a is reviewed. No release is cut in this step, and no tag is pushed.
+Not before Step 5a.1 is reviewed. No release is cut in this step, and no tag is pushed.
 
 **Do.** Of point 47: "The binaries", "The release's steps" but its line 6 and `make release-pin`, "A
 release that stopped", "The release workflow" and "`make checksums-check`" but its last line, which is the
@@ -1664,6 +1761,9 @@ fetches the whole history and the tags. `CHANGELOG.md` gets a section `## [Unrel
 first release holds. Brigade's scripts are the model: `scripts/release-prep.sh`,
 `scripts/release-ci-check.sh` and `.github/workflows/release.yml` at `v0.62.0`. Carry over the order and
 the refusals; leave out the other packages, goreleaser, the release notes and the override of a red run.
+`TestPluginFiles` of step 3 (`cmd/tally/hook_test.go`) holds the version of `plugin.json` equal to
+`0.0.0`: it would fail at the first release's commit. It holds it equal to `plugin/bin/VERSION` from this
+step on (the builder's note j of Step 5a).
 Brigade's workflow has no start by hand: that part is point 47's alone.
 
 **Done when** each line below holds; a line that is no test has its output in the landing comment.
@@ -1704,7 +1804,8 @@ to allow `tally` commands can allow them all; what the launcher fetches and from
 session after an install or an update fetches it at its start and counts from its first prompt; that it
 runs on macOS and Linux and needs `curl`, which a plain Linux may not have, and that `tally version` in
 a new session prints the version when Tally runs, and one line that begins `tally: ` when it does not;
-how to update and how to remove it; and the three limits a member meets (points
+how to update and how to remove it, with the directory `~/.local/state/tally/bin`, where the binary of
+each version that was installed stays until the member removes it; and the three limits a member meets (points
 33, 34 and 46: a checkout that is not joined gives sums no id; the groups need a session; which sessions
 have a total of Claude Code's). The section "Use it from a checkout" stays, for a developer, with
 `make dev-on`. `docs/agent/repository/gates.md` gets what its bullet "A release" lacks: the command, that
@@ -1715,7 +1816,9 @@ pin and not a path or a branch; what the launcher fetches and checks, and what a
 text of one bullet of `docs/agent/repository/invariants.md`, its two sentences, is replaced by the four
 sentences of section 8, point 8, word for word, and no other word of that file changes. The record says
 so, with the owner's words that handed the question to the reviewing session and Frank's decision, and
-it names the four comments on work item 542 that section 8, point 8, lists.
+it names the four comments on work item 542 that section 8, point 8, lists. It also says what the review
+of Step 5a measured: Claude Code does not wait for the fetch, and the fetch can go on after its session
+has ended (section 3; point 47, line 9).
 
 **Done when** each line below holds.
 
@@ -1780,7 +1883,7 @@ have no word.
    later that day: section 8, point 8); Tally is not listed in Brigade's marketplace; macOS
    and Linux only. The build makes a release possible and cuts none: a release is the owner's to call.
    Experiment E5 measured how an install takes a plugin's files, and the marketplace pins the plugin to the
-   release's commit for it. Section 4, point 47; Steps 5a, 5b and 5c of section 5.
+   release's commit for it. Section 4, point 47; Steps 5a, 5a.1, 5b and 5c of section 5.
 6. **Sharing with the team**, off unless a member turns it on. No word: the owner ruled "no shared total for
    now" (section 8, point 1).
 7. **The other harnesses**: Codex CLI, Grok Build, Muse Code, Antigravity CLI. Brigade's removed build has

@@ -1,8 +1,9 @@
 # The review's own checks
 
 A review of a step is more than the builder's list run again. These are the checks that the owner's
-reviewing session wrote for the steps 11 to 13 and 9a, on 2026-11-28, kept here so that a later review can run
-them again or copy from them. They are no part of the gate, and no step's "Done when" names them.
+reviewing session wrote for the steps 11 to 13 and 9a, on 2026-11-28, and that Frank's reviewing session
+wrote for Step 5a that same day (the section at the end), kept here so that a later review can run them
+again or copy from them. They are no part of the gate, and no step's "Done when" names them.
 
 Each takes a built command: `go build -o <a file outside the repository> ./cmd/tally`. Never give them
 `plugin/bin/tally`.
@@ -18,3 +19,23 @@ Each takes a built command: `go build -o <a file outside the repository> ./cmd/t
 The live checks in a real terminal are E2's
 [`terminal.py`](../experiments/E2-waits-forks-and-turned-back-stops/terminal.py). It removes nothing: after
 it, remove its two sessions' files in Tally's directory and their transcripts, by their ids.
+
+## Step 5a: the launcher
+
+In `step-5a/`. They run the launcher of this checkout, `plugin/bin/tally`, as `<a shell> <the script>` in a copy
+of `plugin/bin` that has a stand-in release, the version `9.9.9`, with a stand-in for `curl`. No request
+leaves the machine, and nothing is written in Tally's own directory: each check has a `HOME` of its own
+inside the work directory. They remove no file: give each run a new work directory, or new names.
+
+| Script | What it does | What it touches |
+| --- | --- | --- |
+| `setup.sh <a new work directory>` | Builds the command two times (with the version `9.9.9`, and a developer's build), copies `plugin/bin` with a `VERSION` and a `checksums.txt` of its own, and writes the stand-in for `curl`. Run it first. | Only the work directory. |
+| `cold.sh <work directory> <shell> <a new name>` | A cold `hook SessionStart` with its stdout through a pipe, while the stand-in for `curl` takes three seconds: the time, the bytes, what is in the binary's directory at once and four seconds later, the modes, the call to `curl`, and what still runs. macOS (`stat -f`). | Only the work directory. |
+| `more.sh <work directory> <shell> <a new tag>` | The start line against the binary's own; TERM and KILL to a download, and what a hook and a command do after; a file that does not match; a `curl` that fails; no `HOME`; a `HOME` with a space; symbolic links; the developer's pointer. Run one shell at a time. | The work directory. It ends the processes that it started. |
+| `linux-host.sh <work directory>` with `linux.sh` | The same cases in a Debian container (dash, the GNU tools) and in an Alpine container (busybox). Needs Docker. | The work directory and each container's `/tmp`. |
+| `time20.py <work directory>` | 20 calls of `hook Stop` of the binary alone, through the launcher on a warm cache, and with the pointer; two runs. Run `cold.sh <work directory> /bin/sh home-sh` first: it uses that warm cache. | Only the work directory. |
+| `mutate.py <this checkout> <a new directory>` | Breaks one rule of the launcher at a time in a copy of the tree, and runs the launcher's tests on each. A line that says `NOT CAUGHT` is a rule that no test holds. About ten minutes. | Only the new directory. |
+| `live.sh background\|limit <a new work directory>` | Two facts of Claude Code itself, with a plugin and a command of the script's own, and no Tally: that it does not wait for a `SessionStart` hook's background process, and what the Bash tool's time limit does to a command. One headless session on a small model each. | The work directory, and one transcript in Claude Code's own directory: remove it afterwards, by the id that the script prints. |
+
+The age at which a lock is taken over is checked by hand: `mkdir` a directory, set its time with `touch`, and
+run `find <it> -prune -mmin +10`, on macOS and in a Debian container.
