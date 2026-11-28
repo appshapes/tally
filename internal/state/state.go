@@ -41,8 +41,9 @@ const MaxFileBytes = 8 << 20
 // seconds in all.
 const LockWait = 5 * time.Second
 
-// lockRetry is how often a waiting writer tries the lock again.
-const lockRetry = 5 * time.Millisecond
+// lockRetry is how often a waiting writer tries the lock again. It is a
+// variable for the tests.
+var lockRetry = 5 * time.Millisecond
 
 // lockWait is LockWait, as a variable for the tests.
 var lockWait = LockWait
@@ -56,8 +57,9 @@ var (
 	ErrNotPrivate = errors.New("a symbolic link or a file is in the place of Tally's own")
 	// ErrNotASession: the file is no session file of this build: no JSON,
 	// another "v", another session than its name, a negative number in
-	// its sums, a sum under a key that is no work item's number, an entry
-	// of `on` whose number is not over 0, or over the cap.
+	// its sums or in Claude Code's total, a sum under a key that is no
+	// work item's number, an entry of `on` whose number is not over 0, or
+	// over the cap.
 	ErrNotASession = errors.New("not a session file of this version")
 	// ErrLocked: another process held the session's lock for LockWait.
 	ErrLocked = errors.New("timed out waiting for the session's lock")
@@ -134,6 +136,11 @@ type Session struct {
 	// path, so the first hook that sees the mark sets each file's offset
 	// to its size, and nothing before that is counted.
 	Unread bool `json:"unread,omitzero"`
+	// FromStart says that Tally counted the session from its start: the
+	// hook SessionStart with the source `startup` or `clear` made the file.
+	// It is set at no other time, and a file that has it keeps it. Only
+	// such a file keeps Claude Code's own total.
+	FromStart bool `json:"from_start,omitzero"`
 	// TranscriptPath is the transcript a hook was handed.
 	TranscriptPath string `json:"transcript_path,omitzero"`
 	// CountedFrom is the time, in whole seconds, at which a hook made the
@@ -143,15 +150,29 @@ type Session struct {
 	// StoppedAt is the time of the last Stop that closed a turn or found
 	// none, moved forward by the waits read since. A Stop that another
 	// plugin's hook turned back counts from it.
-	StoppedAt time.Time                   `json:"stopped_at,omitzero"`
-	Files     map[string]reader.FileState `json:"files"`
-	On        []WorkItem                  `json:"on"`
-	Turn      *Turn                       `json:"turn,omitzero"`
+	StoppedAt time.Time `json:"stopped_at,omitzero"`
+	// EndedAt is the time, in whole seconds, of the hook SessionEnd. The
+	// hooks SessionStart and UserPromptSubmit take it away. A report reads
+	// an ended session once more when its transcript has grown.
+	EndedAt time.Time                   `json:"ended_at,omitzero"`
+	Files   map[string]reader.FileState `json:"files"`
+	On      []WorkItem                  `json:"on"`
+	Turn    *Turn                       `json:"turn,omitzero"`
 	// LastRecordAt is the newest timestamp of any record read so far.
 	LastRecordAt time.Time `json:"last_record_at,omitzero"`
 	// Sums has what was added to each work item, by its number. The key ""
 	// is "no work item".
 	Sums map[string]*Sum `json:"sums"`
+	// ClaudeCode is Claude Code's own total for the session, from the
+	// newest record of it that a reading met. It is nil when there is none.
+	ClaudeCode *ClaudeCode `json:"claude_code,omitzero"`
+}
+
+// ClaudeCode is what Claude Code itself counted for a whole session, by
+// model. Nothing else of its record is kept: no cost, no duration, no
+// line count.
+type ClaudeCode struct {
+	Models map[string]reader.Total `json:"models"`
 }
 
 // Dir is Tally's data directory.
@@ -248,13 +269,23 @@ func (d Dir) Load(sessionID string) (*Session, error) {
 // When change gives an error, or the file is no session file, nothing is
 // written.
 func (d Dir) Update(sessionID string, change func(s *Session, isNew bool) error) error {
+	return d.update(sessionID, lockWait, change)
+}
+
+// UpdateNow is Update that does not wait for the session's lock: when
+// another process holds it, it gives ErrLocked at once.
+func (d Dir) UpdateNow(sessionID string, change func(s *Session, isNew bool) error) error {
+	return d.update(sessionID, 0, change)
+}
+
+func (d Dir) update(sessionID string, wait time.Duration, change func(s *Session, isNew bool) error) error {
 	if sessionID == "" {
 		return errors.New("a session file names its session")
 	}
 	if err := d.ensure(); err != nil {
 		return err
 	}
-	unlock, err := lock(filepath.Join(d.sessions(), Key(sessionID)+".lock"))
+	unlock, err := lock(filepath.Join(d.sessions(), Key(sessionID)+".lock"), wait)
 	if err != nil {
 		return err
 	}
@@ -368,6 +399,13 @@ func readSession(path string) (*Session, error) {
 			}
 		}
 	}
+	if s.ClaudeCode != nil {
+		for _, t := range s.ClaudeCode.Models {
+			if t.Input < 0 || t.Output < 0 || t.CacheRead < 0 || t.CacheWrite < 0 {
+				return nil, ErrNotASession
+			}
+		}
+	}
 	// A sum with no id takes the id that its number has in `on`. A file of
 	// the first version holds ids in `on` and none in its sums, and a
 	// session mostly ends with its work items still on.
@@ -437,9 +475,10 @@ func writeSession(path string, s *Session) error {
 
 // lock takes the session's lock: an exclusive flock on a file beside the
 // session file, which is never renamed over. It tries every few
-// milliseconds for lockWait, then gives ErrLocked. The lock is given back
-// by unlock, or when the process ends. The lock file stays.
-func lock(path string) (unlock func(), err error) {
+// milliseconds for the wait, then gives ErrLocked; with a wait of 0 it
+// tries one time. The lock is given back by unlock, or when the process
+// ends. The lock file stays.
+func lock(path string, wait time.Duration) (unlock func(), err error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		if errors.Is(err, syscall.ELOOP) {
@@ -447,7 +486,7 @@ func lock(path string) (unlock func(), err error) {
 		}
 		return nil, fmt.Errorf("open the session's lock: %w", bare(err))
 	}
-	deadline := time.Now().Add(lockWait)
+	deadline := time.Now().Add(wait)
 	for {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {

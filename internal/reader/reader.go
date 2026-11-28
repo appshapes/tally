@@ -7,6 +7,11 @@
 // model, the new offsets and the time of the newest record it read. It keeps
 // nothing between calls: the caller saves the offsets.
 //
+// A reading for a session (ReadSession) also gives the newest record of
+// Claude Code's own total that it met in the transcript. It says if a call
+// that it counted from the transcript stands after that record. It counts
+// nothing in another way for it.
+//
 // In memory it holds one line, of at most MaxLineBytes, and of a record
 // only the small members it reads: the decoder passes over the rest.
 //
@@ -57,6 +62,9 @@ const maxMemberBytes = 64 << 10
 const (
 	typeAssistant = "assistant"
 	typeUser      = "user"
+	// typeCostState is the type of the record that Claude Code appends at a
+	// session's end, with its own total for the session.
+	typeCostState = "cost-state"
 	// syntheticModel is the model of a record that holds an error text and
 	// no call.
 	syntheticModel = "<synthetic>"
@@ -131,6 +139,16 @@ func addSaturating(a, b int64) int64 {
 	return math.MaxInt64
 }
 
+// Total is Claude Code's own count of one model's tokens for a session,
+// from a record of the type cost-state. CacheWrite is the record's
+// cacheCreationInputTokens alone: its ephemeral members are parts of it.
+type Total struct {
+	Input      int64 `json:"input"`
+	Output     int64 `json:"output"`
+	CacheRead  int64 `json:"cache_read"`
+	CacheWrite int64 `json:"cache_write"`
+}
+
 // Result is what one Read gives.
 type Result struct {
 	// Models has the counts of the calls read now, by model. It is empty,
@@ -153,12 +171,24 @@ type Result struct {
 	// permission dialog, or at a question the session asked. It is the time
 	// from a call's record to the record of the person's answer.
 	Waited time.Duration
+	// Total is the newest record of Claude Code's own total that this
+	// reading met in the transcript, by model. It is nil when the reading
+	// met none, and always nil for Read, which names no session.
+	Total map[string]Total
+	// CallAfterTotal says that a call which this reading counted from the
+	// transcript stands on a line after that record's. The session then
+	// went on, and the total is older than the counts.
+	CallAfterTotal bool
 
 	// countedFrom is the limit Read was given, and counted and saved are
 	// what keeps a call from being counted from two files.
 	countedFrom time.Time
 	counted     map[string]string
 	saved       map[string]FileState
+	// transcript and session say which file can hold a record of Claude
+	// Code's own total, and whose it has to be.
+	transcript string
+	session    string
 }
 
 // Read counts what was appended to the transcript and to the subagent
@@ -184,11 +214,23 @@ type Result struct {
 // ids of another file, is not counted again. The file of a subagent of the
 // type fork begins with a copy of its parent's message.
 func Read(transcript string, saved map[string]FileState, countedFrom time.Time) (Result, error) {
+	return ReadSession(transcript, saved, countedFrom, "")
+}
+
+// ReadSession is Read for the session with this id. It counts what Read
+// counts, in the same way. It also gives the newest record of Claude Code's
+// own total that it met. Such a record is a line of the transcript itself,
+// never of a subagent's file. Its type is `cost-state`, its `sessionId` is
+// this session's id, and its `modelUsage` is an object. Each model has four
+// counts. A record in which one of them is not there, or is no whole
+// number of 0 or more, is passed over whole. Of two records the later line
+// wins. With an empty id no record is met.
+func ReadSession(transcript string, saved map[string]FileState, countedFrom time.Time, session string) (Result, error) {
 	if !utf8.ValidString(transcript) {
 		return Result{}, ErrPath
 	}
 	res := Result{Models: map[string]Counts{}, Files: make(map[string]FileState, len(saved)+1),
-		countedFrom: countedFrom, counted: map[string]string{}, saved: saved}
+		countedFrom: countedFrom, counted: map[string]string{}, saved: saved, transcript: transcript, session: session}
 	for path, st := range saved {
 		res.Files[path] = FileState{Offset: st.Offset, LastIDs: append([]string(nil), st.LastIDs...), CallAt: st.CallAt}
 	}
@@ -315,8 +357,14 @@ func (res *Result) readFile(path string) error {
 	// The file is read into counts of its own, and they are added to the
 	// result only when the whole read went well.
 	fr := fileReader{models: map[string]Counts{}, st: st, path: path, res: res}
+	if path == res.transcript {
+		fr.session = res.session
+	}
 	if err := fr.consume(f); err != nil {
 		return ErrUnreadable
+	}
+	if fr.total != nil {
+		res.Total, res.CallAfterTotal = fr.total, fr.callAfterTotal
 	}
 	for _, id := range fr.countedIDs {
 		res.counted[id] = path
@@ -345,6 +393,13 @@ type fileReader struct {
 	// path and res tell what another file has counted; res is only read.
 	path string
 	res  *Result
+	// session is the session's id when the file is the transcript and the
+	// reading is for a session, and empty for every other file. total is
+	// the newest record of Claude Code's own total read so far, and
+	// callAfterTotal says that a call was counted after it.
+	session        string
+	total          map[string]Total
+	callAfterTotal bool
 }
 
 // countedElsewhere says whether a message id was counted from another
@@ -459,6 +514,9 @@ func (m member) count() (n int64, present, ok bool) {
 type record struct {
 	Type      member `json:"type"`
 	Timestamp member `json:"timestamp"`
+	// The two members of a record of Claude Code's own total.
+	SessionID  member `json:"sessionId"`
+	ModelUsage member `json:"modelUsage"`
 	// The two members of a tool's result that say a person answered.
 	PermissionDecision  member `json:"permissionDecision"`
 	ToolDenialBeforeRun member `json:"toolDenialBeforeRun"`
@@ -529,6 +587,16 @@ func (fr *fileReader) apply(line []byte) {
 			fr.st.CallAt = at
 		}
 		return
+	case typeCostState:
+		// Claude Code's own total. Only the session's own record counts, and
+		// one that is not whole is passed over: the one before it stays.
+		if fr.session == "" || rec.SessionID.text() != fr.session {
+			return
+		}
+		if total, ok := modelTotals(rec.ModelUsage); ok {
+			fr.total, fr.callAfterTotal = total, false
+		}
+		return
 	default:
 		return
 	}
@@ -559,9 +627,46 @@ func (fr *fileReader) apply(line []byte) {
 		return
 	}
 	fr.countedIDs = append(fr.countedIDs, id)
+	fr.callAfterTotal = fr.total != nil
 	sum := fr.models[model]
 	sum.Add(call)
 	fr.models[model] = sum
+}
+
+// modelTotals gives the totals of a record's modelUsage, by model. ok is
+// false when the member is no object, and when a model's entry is no
+// object. It is also false when one of a model's four counts is not there
+// or is no whole number of 0 or more.
+func modelTotals(raw member) (totals map[string]Total, ok bool) {
+	var models map[string]jsontext.Value
+	if len(raw.v) == 0 || raw.v.Kind() != '{' || json.Unmarshal(raw.v, &models, lenient) != nil {
+		return nil, false
+	}
+	totals = make(map[string]Total, len(models))
+	for model, entry := range models {
+		var u struct {
+			Input      member `json:"inputTokens"`
+			Output     member `json:"outputTokens"`
+			CacheRead  member `json:"cacheReadInputTokens"`
+			CacheWrite member `json:"cacheCreationInputTokens"`
+		}
+		if entry.Kind() != '{' || json.Unmarshal(entry, &u, lenient) != nil {
+			return nil, false
+		}
+		var t Total
+		for _, m := range []struct {
+			from member
+			to   *int64
+		}{{u.Input, &t.Input}, {u.Output, &t.Output}, {u.CacheRead, &t.CacheRead}, {u.CacheWrite, &t.CacheWrite}} {
+			n, present, ok := m.from.count()
+			if !present || !ok {
+				return nil, false
+			}
+			*m.to = n
+		}
+		totals[model] = t
+	}
+	return totals, true
 }
 
 // personAnswered says whether a tool's result is a person's answer: its

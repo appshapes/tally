@@ -16,8 +16,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -403,11 +405,65 @@ func (a app) rows() (rows []state.Row, code int, ok bool) {
 	if err != nil {
 		return nil, a.fail(err), false
 	}
+	if a.readEnded(dir, sessions) {
+		if sessions, leftOut, err = dir.All(); err != nil {
+			return nil, a.fail(err), false
+		}
+	}
 	for _, name := range leftOut {
 		fmt.Fprintf(a.stderr, "tally: left out %s: it is no session file of this version\n", name)
 	}
 	return state.Rows(sessions), exitOK, true
 }
+
+// readEnded brings the ended sessions up to date, for every form of `tally
+// report`. At `/clear` Claude Code appends its own total to a transcript
+// after the session's last hook has run. So a report reads an ended
+// session one time more when its transcript is larger than the offset that
+// its file holds. The reading is a hook's reading under the session's
+// lock, with no turn rule. What it counts goes to the work items the
+// session was on.
+//
+// It does not wait for a lock, and it prints no line. When another
+// process holds the lock, or the transcript cannot be read, the next
+// report tries again. A reading that changes nothing writes no file: a
+// last line with no newline stays unread. done says that a session's file
+// was written.
+func (a app) readEnded(dir state.Dir, sessions []*state.Session) (done bool) {
+	grown := func(s *state.Session) bool {
+		if s.EndedAt.IsZero() || s.TranscriptPath == "" {
+			return false
+		}
+		fi, err := os.Lstat(s.TranscriptPath)
+		return err == nil && fi.Mode().IsRegular() && fi.Size() > s.Files[s.TranscriptPath].Offset
+	}
+	for _, s := range sessions {
+		if !grown(s) {
+			continue
+		}
+		err := dir.UpdateNow(s.SessionID, func(s *state.Session, isNew bool) error {
+			// The file can have changed before the lock was taken: a hook
+			// of the session ran, or another report read it.
+			if isNew || !grown(s) {
+				return errNothingToRead
+			}
+			before, _ := json.Marshal(s, json.Deterministic(true))
+			if _, err := s.Read(s.TranscriptPath, a.now()); err != nil {
+				return err
+			}
+			if after, _ := json.Marshal(s, json.Deterministic(true)); bytes.Equal(before, after) {
+				return errNothingToRead
+			}
+			return nil
+		})
+		done = done || err == nil
+	}
+	return done
+}
+
+// errNothingToRead ends a late reading that has nothing to do, so that the
+// session's file is not written.
+var errNothingToRead = errors.New("nothing to read")
 
 // printRows prints what `tally report` prints: each row, then the last
 // line.

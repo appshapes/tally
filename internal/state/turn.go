@@ -51,7 +51,7 @@ func (s *Session) Read(transcript string, now time.Time) (leftOut []string, err 
 	if s.Unread {
 		return s.Baseline(transcript, now), nil
 	}
-	res, err := reader.Read(transcript, s.Files, s.CountedFrom)
+	res, err := reader.ReadSession(transcript, s.Files, s.CountedFrom, s.SessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +67,25 @@ func (s *Session) Read(transcript string, now time.Time) (leftOut []string, err 
 // open turn's. With no turn open and a Stop's time kept, it moves that
 // time forward, so that a Stop that follows a turn-back does not count it.
 // With neither it is dropped.
+//
+// Claude Code's own total. The session keeps a record that the reading
+// met, in the place of the one before, on two conditions: Tally counted
+// the session from its start, and no call that the reading counted from
+// the transcript stands after the record. In every other case the kept
+// total goes when the reading counted a call, in any file. The session
+// then went on, and the total is older than the counts. A reading that
+// counts no call leaves the total.
 func (s *Session) Add(res reader.Result) {
+	counted := false
+	for _, counts := range res.Models {
+		counted = counted || counts.Calls > 0
+	}
+	switch {
+	case res.Total != nil && !res.CallAfterTotal && s.FromStart:
+		s.ClaudeCode = &ClaudeCode{Models: res.Total}
+	case counted:
+		s.ClaudeCode = nil
+	}
 	for model, counts := range res.Models {
 		for i := range s.keys() {
 			sum := s.target(i)
@@ -127,6 +145,14 @@ func (s *Session) Start(now time.Time) {
 	}
 	s.StoppedAt = time.Time{}
 }
+
+// Ended is what the hook SessionEnd does after its turn rule: the session
+// keeps now as the time it ended.
+func (s *Session) Ended(now time.Time) { s.EndedAt = second(now) }
+
+// GoesOn is what the hooks SessionStart and UserPromptSubmit do: the
+// session is no longer an ended one.
+func (s *Session) GoesOn() { s.EndedAt = time.Time{} }
 
 // Task is one background task that a Stop names.
 type Task struct {

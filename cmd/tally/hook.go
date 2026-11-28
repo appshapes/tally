@@ -175,6 +175,11 @@ func (a app) runHook(event string) (on []state.WorkItem, err error) {
 			// A session with no file has no reading yet: what it spent
 			// before now is no work item's.
 			leftOut = s.Baseline(transcript, now)
+			// A session that starts, or starts again after a clear, has
+			// spent nothing before now: Tally counts it from its start. With
+			// no baseline it does not: a later hook then makes the baseline,
+			// and the calls before that hook are not counted.
+			s.FromStart = !s.Unread && event == eventSessionStart && (source == "startup" || source == "clear")
 		} else {
 			var err error
 			if leftOut, err = s.Read(transcript, now); err != nil {
@@ -189,12 +194,15 @@ func (a app) runHook(event string) (on []state.WorkItem, err error) {
 			if source == "startup" || source == "resume" {
 				s.Start(now)
 			}
+			s.GoesOn()
 		case eventUserPromptSubmit:
 			s.Prompt(now)
+			s.GoesOn()
 		case eventStop:
 			s.Stop(now, tasks, turnedBack)
 		case eventSessionEnd:
 			s.End(now)
+			s.Ended(now)
 		}
 		on = s.On
 		return nil

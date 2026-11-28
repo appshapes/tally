@@ -19,9 +19,11 @@ A change to any rule here is the owner's alone.
 - **It measures; the model does not estimate.** Every count of time and tokens comes from the harness's own
   records. A report may also show how many work items the board has, taken from `brigade` as released and
   marked as the board's. The session says which work items a turn was for, and nothing else.
-- **What it reads.** The transcript a hook is handed, and the subagent files of the same session beside it.
-  Never a harness's auth file, never `$CLAUDE_CONFIG_DIR/sessions/*.key`, never another session's files.
-  Never hardcode `~/.claude`: use `CLAUDE_CONFIG_DIR`, and `~/.claude` only when it is unset.
+- **What it reads.** The transcript that a hook was handed, and the subagent files of the same session beside
+  it, each for that session's own counts and for no other's. A session's hooks and commands read its own.
+  `tally report` reads an ended session's once more when it has grown. Never a harness's auth file, never
+  `$CLAUDE_CONFIG_DIR/sessions/*.key`, never a transcript that no hook was handed. Never hardcode `~/.claude`:
+  use `CLAUDE_CONFIG_DIR`, and `~/.claude` only when it is unset.
 - **Its files are private.** Mode 0600 in a directory of mode 0700, written whole and atomically, no symlink
   followed, a size cap on everything it reads.
 - **Secrets.** None in the repository, on a command line, in a log or on a work item.
