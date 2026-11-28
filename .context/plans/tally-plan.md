@@ -851,27 +851,63 @@ and 3, and the comments on the work item) and the facts of experiment E5:
     - **Nothing else is sent.** The launcher makes one request for one file of this repository's
       release, one time for each version. It sends no fact of the member or of a session.
     - **The release's steps**, in `scripts/release.sh`, run as `make release version=<v> work_item=<n>`:
-      1. It refuses, with one line, and changes nothing: a version that is no `<n>.<n>.<n>`; a tree that
-         is not clean, untracked files too; a branch other than `master`; a `master` that is not origin's;
-         a tag `v<v>` that is there, here or on origin; no section `## [<v>]` in `CHANGELOG.md`; no green
-         run of `ci.yml` on the commit (a run in progress is waited for).
+      1. It refuses, with one line, and changes nothing: a version that is no `<n>.<n>.<n>`, or that is
+         `0.0.0`; a tree that is not clean, untracked files too; a branch other than `master`; a
+         `master` that is not origin's; a tag `v<v>` that is there, here or on origin; no section
+         `## [<v>]` in `CHANGELOG.md`; no green run of `ci.yml` on the commit (a run in progress is
+         waited for).
       2. It writes the version into the two files, builds the four binaries (`make cross version=<v>`),
          and writes `plugin/bin/checksums.txt`.
       3. `make push message="<n>: Release <v>"`. It waits for a green run of `ci.yml` on that commit.
+         When line 2 changed nothing, because a run before this one stopped after this push, it
+         commits nothing and goes on from the wait.
       4. `git tag -a v<v> -m v<v>` on that commit, and `git push origin v<v>`.
       5. It waits until `release.yml` has published the release.
       6. It writes the marketplace file with that commit, and
          `make push message="<n>: Point the marketplace at <v>"`. From then on members get the release.
+         `make release-pin version=<v> work_item=<n>` is this line by itself, for a release that
+         stopped before it. It refuses, with one line, unless the tree is clean, the branch is `master`
+         and origin's, the tag `v<v>` is on origin with its commit in `master`, and the release `v<v>`
+         is published with its five files.
       With `DRY_RUN=1` it does line 2 in a copy of the tree and prints lines 3 to 6.
+    - **A release that stopped** (written on 2026-11-28, before the build of Step 5b; the text before
+      had no way on from a stop). The line that a stop prints says which of these it is.
+      - *The run on the release commit is red, and no tag is made.* For a test that fails now and
+        then: run the job again, then the same command again. For a fault: take the release commit
+        back with `git revert` and `make push`, mend the fault, and release again under the same
+        version.
+      - *The tag is pushed and `release.yml` failed.* Nothing is published and the marketplace is not
+        moved: members stay where they were. The tag stays, because the ruleset lets a release tag be
+        neither changed nor deleted. The next try is the next version.
+      - *The release is published and the marketplace is not moved.* `make release-pin`.
     - **The release workflow**, `.github/workflows/release.yml`, on a tag `v*`: the tag's commit is on
-      `master`, and `ci.yml` is green on it; `plugin/bin/VERSION` is the tag's version;
-      `make cross` gives the checksums that are committed, byte for byte; then it publishes the
-      release with the four binaries and `checksums.txt`. A step that fails publishes nothing. It can
-      also be started by hand with `dry_run`, on any commit: all of it but the publishing.
-    - **`make checksums-check`**, in `make check`: at `0.0.0` the checksums file is empty; else a fresh
-      `make cross` of that version gives the committed file. And when the marketplace file is there:
-      it is the form above, and its `sha` is the commit of the tag `v<version>` when the clone knows
-      that tag.
+      `master`, and `ci.yml` is green on it; `plugin/bin/VERSION` and `plugin.json` hold the tag's
+      version; `make cross` gives the checksums that are committed, byte for byte; then it publishes
+      the release with the four binaries and `checksums.txt`: made as a draft, and published when the
+      five files are on it. A step that fails publishes nothing and leaves no draft.
+      **Started by hand it is a rehearsal and never publishes** (made exact on 2026-11-28; the text
+      before said "with `dry_run`, on any commit", and no commit at `0.0.0` can pass the lines about
+      the version and the checksums). It takes one input, `version`, which stands in the place of the
+      tag's version, and it runs on the branch it is started on. The line about `master` and `ci.yml`
+      is printed and not held, because a rehearsal's commit is on a scratch branch. Every other line
+      is held, and the last step prints what it would publish.
+    - **`make checksums-check`**, in `make check` (corrected on 2026-11-28, before the build of Step
+      5b. The text before held a fresh build on every commit: that fails at the first commit that
+      changes the source after a release, because the committed checksums are the release's and not
+      that tree's. And it held the marketplace's commit to the newest tag: that fails between a
+      release's tag and its last step.)
+      - `plugin/bin/VERSION` and `plugin.json` hold one version.
+      - At `0.0.0` the checksums file is empty.
+      - At any other version the file has that version's four lines, in the order of the names. When
+        the clone knows the tag `v<version>`, the file is that tag's, byte for byte: the release's
+        binaries are the tag's source, and `release.yml` held them to it. When the clone does not know
+        that tag, a fresh `make cross` of that version gives the file: that is the release's own
+        commit, before its tag. So a clone with no tags fails after a release, with one line that
+        says to fetch them; CI's checkout fetches the whole history and the tags.
+      - When the marketplace file is there: it is the form above, and its `sha` is the commit of a tag
+        `v*` that the clone knows. When that tag is not the one of `plugin/bin/VERSION`, the check
+        prints one line that begins `behind:`, with the two versions, and passes: that is the state
+        between a release's tag and its last step, and after a release whose workflow failed.
     - **What is the owner's**, and no step does it: to make the repository public, after a session of
       his has read it for what should not be public; to call the first release; to protect the release
       tags by a ruleset.
@@ -1597,26 +1633,37 @@ that macOS or a plain Linux does not have.
 
 Not before Step 5a is reviewed. No release is cut in this step, and no tag is pushed.
 
-**Do.** Of point 47: "The binaries", "The release's steps" but its line 6, "The release workflow" and the
-first half of "`make checksums-check`". `make cross version=<v>` writes the four binaries and
-`dist/checksums.txt`. `CHANGELOG.md` gets a section `## [Unreleased]` with what the first release holds.
-Brigade's scripts are the model: `scripts/release-prep.sh`, `scripts/release-ci-check.sh` and
-`.github/workflows/release.yml` at `v0.62.0`. Carry over the order and the refusals; leave out the other
-packages, goreleaser, the release notes and the override of a red run.
+**Do.** Of point 47: "The binaries", "The release's steps" but its line 6 and `make release-pin`, "A
+release that stopped", "The release workflow" and "`make checksums-check`" but its last line, which is the
+marketplace's. `make cross version=<v>` writes the four binaries and `dist/checksums.txt`. CI's checkout
+fetches the whole history and the tags. `CHANGELOG.md` gets a section `## [Unreleased]` with what the
+first release holds. Brigade's scripts are the model: `scripts/release-prep.sh`,
+`scripts/release-ci-check.sh` and `.github/workflows/release.yml` at `v0.62.0`. Carry over the order and
+the refusals; leave out the other packages, goreleaser, the release notes and the override of a red run.
+Brigade's workflow has no start by hand: that part is point 47's alone.
 
 **Done when** each line below holds; a line that is no test has its output in the landing comment.
 
 - `make cross version=0.0.1` two times gives the same four files and the same `dist/checksums.txt`, byte
-  for byte. The same checksums come from `release.yml` started by hand with `dry_run` on that commit: put
-  the two side by side.
+  for byte.
 - Each binary prints `tally 0.0.1` for `version` where it can be run, and `file` names its platform.
 - Each refusal of the release's line 1, made on purpose in a scratch clone: the one line, and nothing
-  changed.
+  changed. `0.0.0` is one of them.
 - `DRY_RUN=1 make release version=0.0.1 work_item=542`: the checksums, and lines 3 to 6 printed; the tree
   is as it was, and no tag is made.
-- `release.yml` by hand with `dry_run`: green, and nothing published. With a `VERSION` that is not the
-  tag's, in a scratch branch: it fails at that line.
-- `make checksums-check`: passes at `0.0.0` with the empty file; fails with one line in the file.
+- **The rehearsal**, on a scratch branch that is removed afterwards: one commit that holds what line 2
+  writes for `0.0.1`, the two version files and the checksums. `release.yml` started by hand on that
+  branch with the `version` `0.0.1`: green, nothing published, and its checksums are this machine's: put
+  the two side by side. Then one more commit on that branch, which sets `plugin/bin/VERSION` to `0.0.2`
+  and nothing else: started again with `0.0.1`, the workflow fails at the version's line.
+- `make checksums-check`, each case in a scratch clone with tags of its own that are never pushed:
+  - `0.0.0` and the empty file: passes. `0.0.0` and one line in the file: fails.
+  - `VERSION` and `plugin.json` with two versions: fails.
+  - A version, no tag of it, and the file that a fresh build gives: passes. The same with one digit of
+    the file changed: fails.
+  - A version, its tag on the commit that holds the file, and a later commit that changes a line of Go:
+    passes. The same with the file changed in that later commit: fails.
+  - That later commit in a clone that has no tags: fails, and the line says to fetch them.
 - `make check` and CI are green, and CI's job still ends in under ten minutes.
 
 **Stop and ask if** the checksums of this machine and of CI's runner differ; or a step needs a secret, a
@@ -1626,22 +1673,31 @@ token or a permission that the workflow's own token does not have.
 
 Not before Step 5b is reviewed.
 
-**Do.** Of point 47: "The marketplace file", line 6 of "The release's steps" and the second half of
-"`make checksums-check`". In the README, a section "Install" for a member: the two commands, that a member
-who is asked to allow `tally` commands can allow them all, what the launcher fetches and from where, that it
-runs on macOS and Linux, how to update and how to remove it, and the three limits a member meets (points 33,
-34 and 46: a checkout that is not joined gives sums no id; the groups need a session; which sessions have a
-total of Claude Code's). The section "Use it from a checkout" stays, for a developer, with `make dev-on`.
-And a decision record with the next free number: how a release reaches a member, with E5's answers; why the
-entry is a pin and not a path or a branch; what the launcher fetches and checks; and the owner's four
-rulings on work item 542 in his words.
+**Do.** Of point 47: "The marketplace file", line 6 of "The release's steps" with `make release-pin`, and
+the last line of "`make checksums-check`", which is the marketplace's. In the README, a section "Install"
+for a member: the two commands, and that a new session is started after them; that a member who is asked
+to allow `tally` commands can allow them all; what the launcher fetches and from where, and that the first
+session after an install or an update fetches it at its start and counts from its first prompt; that it
+runs on macOS and Linux; how to update and how to remove it; and the three limits a member meets (points
+33, 34 and 46: a checkout that is not joined gives sums no id; the groups need a session; which sessions
+have a total of Claude Code's). The section "Use it from a checkout" stays, for a developer, with
+`make dev-on`. `docs/agent/repository/gates.md` gets what its bullet "A release" lacks: the command, that
+it stands on a green run, and the three stops of point 47 with the way on from each. And a decision
+record with the next free number: how a release reaches a member, with E5's answers; why the entry is a
+pin and not a path or a branch; what the launcher fetches and checks, and what a cold start does (point
+47, line 6); and the owner's four rulings on work item 542 in his words.
 
 **Done when** each line below holds.
 
 - A test writes the marketplace file for a commit and reads it back: the form of point 47, to the byte.
-- `make checksums-check` with a marketplace file: passes with the form of point 47; fails, with one line,
-  for a relative path, for a `sha` of 39 characters, for two plugins, and for another `url`.
+- `make checksums-check` with a marketplace file, each case in a scratch clone with tags of its own that
+  are never pushed: passes with the form of point 47 and the commit of the tag of `plugin/bin/VERSION`;
+  passes, with the line that begins `behind:`, with the commit of an older tag; fails, with one line, for
+  a commit that no tag names, for a relative path, for a `sha` of 39 characters, for two plugins, and for
+  another `url`.
 - `DRY_RUN=1 make release version=0.0.1 work_item=542` prints line 6 with the file it would write.
+- Each refusal of `make release-pin`, made on purpose in a scratch clone: the one line, and nothing
+  changed.
 - A rehearsal of an install, with no release: in a scratch branch of this repository, a marketplace file
   whose entry pins `plugin` at a commit of this step, added in a configuration directory of its own as E5
   did (`CLAUDE_CONFIG_DIR`): the install's commit is the pinned one, and its `hooks.json`, skill and
