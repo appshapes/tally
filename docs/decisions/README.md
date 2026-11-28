@@ -16,3 +16,4 @@ next number and listed below, in the same change as the code, the rule or the pa
 - [0001. Keep time and tokens per work item in a plugin beside Brigade](0001-keep-time-and-tokens-per-work-item-in-a-plugin-beside-brigade.md)
 - [0002. Count a turn's time by Tally's own clock, less the time it waited for the member](0002-count-a-turns-time-less-the-waits-for-the-member.md)
 - [0003. Tell the model about Tally in one line at the session's start](0003-tell-the-model-about-tally-at-the-sessions-start.md)
+- [0004. Read the board's listing and roadmap for a report in groups](0004-read-the-board-for-a-report-in-groups.md)

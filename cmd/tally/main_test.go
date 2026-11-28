@@ -5,9 +5,11 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,6 +39,16 @@ var t0 = time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 //	     $HOME/brigade-id when that file is there: another board
 //
 // It writes the names of its environment variables to $HOME/brigade-env.
+//
+// It answers `work-item list --all --json`, `work-item list --closed
+// --json` and `roadmap --json` from the files `open.json`, `closed.json`
+// and `roadmap.json` of $HOME/board: a file that is not there is an exit 1
+// with no output, and a file that begins with `HANG` is a call that does
+// not come back for thirty seconds, with a child process of its own that
+// also lives thirty seconds; what follows the first line is printed first.
+// For each of these calls it adds one line to $HOME/brigade-calls, the
+// arguments and the names of its environment variables, and writes its
+// process id, and its child's, to $HOME/brigade-pid.
 func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) != "brigade" {
 		os.Exit(m.Run())
@@ -47,6 +59,33 @@ func TestMain(m *testing.M) {
 	}
 	sort.Strings(names)
 	_ = os.WriteFile(filepath.Join(os.Getenv("HOME"), "brigade-env"), []byte(strings.Join(names, " ")), 0o600)
+	if file, ok := map[string]string{
+		"work-item list --all --json": "open.json", "work-item list --closed --json": "closed.json", "roadmap --json": "roadmap.json",
+	}[strings.Join(os.Args[1:], " ")]; ok {
+		home := os.Getenv("HOME")
+		if calls, err := os.OpenFile(filepath.Join(home, "brigade-calls"), os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600); err == nil {
+			_, _ = fmt.Fprintf(calls, "%s | %s\n", strings.Join(os.Args[1:], " "), strings.Join(names, " "))
+			_ = calls.Close()
+		}
+		_ = os.WriteFile(filepath.Join(home, "brigade-pid"), []byte(fmt.Sprint(os.Getpid())), 0o600)
+		answer, err := os.ReadFile(filepath.Join(home, "board", file))
+		switch {
+		case err != nil:
+			os.Exit(1)
+		case strings.HasPrefix(string(answer), "HANG"):
+			child := exec.Command("/bin/sleep", "30")
+			if err := child.Start(); err == nil {
+				_ = os.WriteFile(filepath.Join(home, "brigade-pid"), []byte(fmt.Sprint(os.Getpid(), " ", child.Process.Pid)), 0o600)
+			}
+			_, _ = os.Stdout.WriteString(strings.TrimPrefix(strings.TrimPrefix(string(answer), "HANG"), "\n"))
+			time.Sleep(30 * time.Second)
+		default:
+			_, _ = os.Stdout.Write(answer)
+		}
+		// Not os.Exit: under the race detector an exit with code 0 waits one
+		// second, and a report in groups starts three of these.
+		syscall.Exit(0)
+	}
 	if len(os.Args) != 5 || os.Args[1] != "work-item" || os.Args[2] != "show" || os.Args[4] != "--json" {
 		fmt.Println("the stand-in was called with", os.Args[1:])
 		os.Exit(3)
@@ -517,10 +556,19 @@ func TestUsageErrors(t *testing.T) {
 		{"on"}, {"on", "abc"}, {"on", "0"}, {"on", "-3"}, {"on", "+3"}, {"on", "3.5"}, {"on", "346", "--json"},
 		{"off", "abc"}, {"off", "--json"}, {"report", "1", "2"}, {"report", "abc"}, {"status"},
 		{"--help"}, {"346"},
+		// `--by`: no word; another word; `--by=<word>`; twice; with a number;
+		// with a command other than `report`.
+		{"report", "--by"}, {"report", "--json", "--by"}, {"report", "--by", "week"}, {"report", "--by", "--json"},
+		{"report", "--by=tag"}, {"report", "--by", "tag", "--by", "model"}, {"report", "--by", "tag", "--by", "tag"},
+		{"report", "346", "--by", "tag"}, {"report", "--by", "model", "346"},
+		{"--by", "tag"}, {"on", "346", "--by", "tag"}, {"off", "--by", "tag"}, {"status", "--by", "tag"},
 	} {
 		code, stdout, stderr := w.tally(args...)
 		if code != 2 || stdout != "" || !strings.HasPrefix(stderr, "usage:") {
 			t.Fatalf("tally %v: exit %d, %q, %q", args, code, stdout, stderr)
+		}
+		if !strings.Contains(stderr, "  tally report --by roadmap|tag|model [--json]   the same, in groups\n") {
+			t.Fatalf("the usage text has no line for --by: %q", stderr)
 		}
 	}
 	if s := w.session(); s != nil {

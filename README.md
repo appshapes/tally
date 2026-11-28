@@ -25,15 +25,21 @@ make plugin-dev
 ```
 
 This builds `plugin/bin/tally` and starts Claude Code with the plugin of the checkout. The session then counts
-its turns by itself, and its model runs these four commands when it takes a work item or stops work on one;
-a member can type them too:
+its turns by itself, and its model runs the first four of these commands when it takes a work item or
+stops work on one; a member can type each of them too:
 
 ```text
 tally on 346 349        this session works on 346 and 349 from now on
 tally off 346           it no longer works on 346
 tally                   what this session works on, and what it has added to each
 tally report            every work item this machine has added to: time and tokens
+tally report --by tag   the same in groups: `--by roadmap`, `--by tag` or `--by model`
 ```
+
+The groups by roadmap item and by tag come from the board of the session's team, which Brigade gives: so
+these two need a session, and a member types `! tally report --by tag` there. A tag is how a team marks a
+project. Outside a session, and for a team with no board, the command prints the plain report and says that
+the groups are missing.
 
 When Claude Code asks you to allow a `tally` command, you can allow them all (`Bash(tally *)`), so that no
 `tally` command waits for you. What Tally counts stays on your machine, in `~/.local/state/tally/`.

@@ -5,6 +5,7 @@
 //	tally off 346           it no longer works on 346
 //	tally                   what this session works on, and what it has added to each
 //	tally report            every work item this machine has added to: time and tokens
+//	tally report --by tag   the same, in groups: by roadmap item, by tag or by model
 //
 // A machine can hold the boards of two teams, and both can have one number:
 // the report adds by number and by the work item's id on its board.
@@ -22,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,6 +47,7 @@ const usage = `usage:
   tally off [<number>...]       it no longer works on them; with no number, on none
   tally [--json]                what this session works on, and what it has added to each
   tally report [<number>] [--json]   every work item this machine has added to
+  tally report --by roadmap|tag|model [--json]   the same, in groups
 `
 
 // lastLine is always the last line of `tally` and of `tally report`.
@@ -54,7 +57,7 @@ const lastLine = "counted from the transcripts; the calls Claude Code makes for 
 // model runs.
 const sessionVariable = "CLAUDE_CODE_SESSION_ID"
 
-// brigadeWait is how long `tally on` waits for one answer of brigade.
+// brigadeWait is how long Tally waits for one answer of brigade.
 var brigadeWait = 10 * time.Second
 
 // brigadeEnvironment is what the brigade child gets, and nothing else.
@@ -79,16 +82,31 @@ func run(args []string, env func(string) string, stdin io.Reader, stdout, stderr
 		return a.hook(args[1:])
 	}
 	asJSON := false
+	by, hasBy := "", false
 	var words []string
-	for _, arg := range args {
-		switch {
+	for i := 0; i < len(args); i++ {
+		switch arg := args[i]; {
 		case arg == "--json":
 			asJSON = true
+		case arg == "--by":
+			// `--by` takes the next argument as its word, and comes one time.
+			if hasBy || i+1 == len(args) {
+				return a.usage()
+			}
+			i++
+			by, hasBy = args[i], true
 		case strings.HasPrefix(arg, "-"):
 			return a.usage()
 		default:
 			words = append(words, arg)
 		}
+	}
+	if hasBy {
+		// It goes with `report` alone, with no number, and its word is one of three.
+		if len(words) != 1 || words[0] != "report" || !slices.Contains(byWords, by) {
+			return a.usage()
+		}
+		return a.reportBy(by, asJSON)
 	}
 	switch {
 	case len(words) == 0:
@@ -222,28 +240,12 @@ func (a app) sayLeftOut(paths []string) {
 // other outcome, the number is taken with an empty id; the other outcomes
 // print one line. An id that is no id (state.ValidID) is such an outcome.
 func (a app) ask(number int64) (id string, known bool) {
-	brigade := lookPath("brigade", a.env("PATH"))
-	if brigade == "" {
+	// An answer that is whole is taken, also from a call that then did not
+	// end in time: so it was before the report in groups.
+	out, found, _ := a.brigade("work-item", "show", strconv.FormatInt(number, 10), "--json")
+	if !found {
 		return "", true
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), brigadeWait)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, brigade, "work-item", "show", strconv.FormatInt(number, 10), "--json")
-	cmd.Env = []string{}
-	for _, name := range brigadeEnvironment {
-		if value := a.env(name); value != "" {
-			cmd.Env = append(cmd.Env, name+"="+value)
-		}
-	}
-	// The child has a process group of its own, and at the end of the wait
-	// the whole group is killed, so that nothing it started stays alive.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 100 * time.Millisecond
-	answerBytes := &capped{max: maxAnswerBytes}
-	cmd.Stdout = answerBytes
-	_ = cmd.Run()
-	out := answerBytes.data
 	var answer struct {
 		OK     *bool `json:"ok"`
 		Result struct {
@@ -263,6 +265,37 @@ func (a app) ask(number int64) (id string, known bool) {
 	}
 	fmt.Fprintf(a.stderr, "tally: brigade gave no answer for work item %d; it is taken without its id\n", number)
 	return "", true
+}
+
+// brigade runs the brigade of PATH with these arguments, and gives what it
+// printed: at most maxAnswerBytes of it. found is false when PATH has no
+// brigade. inTime is false when the call did not end within brigadeWait
+// and was ended. Every call that Tally makes to brigade is made here:
+// with an argument array and no shell, with the variables of
+// brigadeEnvironment and no other, and for at most brigadeWait.
+func (a app) brigade(args ...string) (out []byte, found, inTime bool) {
+	brigade := lookPath("brigade", a.env("PATH"))
+	if brigade == "" {
+		return nil, false, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), brigadeWait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, brigade, args...)
+	cmd.Env = []string{}
+	for _, name := range brigadeEnvironment {
+		if value := a.env(name); value != "" {
+			cmd.Env = append(cmd.Env, name+"="+value)
+		}
+	}
+	// The child has a process group of its own, and at the end of the wait
+	// the whole group is killed, so that nothing it started stays alive.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 100 * time.Millisecond
+	answerBytes := &capped{max: maxAnswerBytes}
+	cmd.Stdout = answerBytes
+	_ = cmd.Run()
+	return answerBytes.data, true, ctx.Err() == nil
 }
 
 // maxAnswerBytes caps what Tally keeps of an answer of brigade. A longer
@@ -332,18 +365,10 @@ func (a app) report(words []string, asJSON bool) int {
 	if !ok {
 		return a.usage()
 	}
-	dir, err := state.In(a.env("HOME"))
-	if err != nil {
-		return a.fail(err)
+	rows, code, ok := a.rows()
+	if !ok {
+		return code
 	}
-	sessions, leftOut, err := dir.All()
-	if err != nil {
-		return a.fail(err)
-	}
-	for _, name := range leftOut {
-		fmt.Fprintf(a.stderr, "tally: left out %s: it is no session file of this version\n", name)
-	}
-	rows := state.Rows(sessions)
 	if len(nums) == 1 {
 		var one []state.Row
 		for _, row := range rows {
@@ -363,6 +388,30 @@ func (a app) report(words []string, asJSON bool) int {
 			Rows []state.Row `json:"rows"`
 		}{rows})
 	}
+	return a.printRows(rows)
+}
+
+// rows gives the rows of the machine: what all its sessions added to each
+// work item. ok is false, with the line printed, when Tally's directory
+// cannot be read.
+func (a app) rows() (rows []state.Row, code int, ok bool) {
+	dir, err := state.In(a.env("HOME"))
+	if err != nil {
+		return nil, a.fail(err), false
+	}
+	sessions, leftOut, err := dir.All()
+	if err != nil {
+		return nil, a.fail(err), false
+	}
+	for _, name := range leftOut {
+		fmt.Fprintf(a.stderr, "tally: left out %s: it is no session file of this version\n", name)
+	}
+	return state.Rows(sessions), exitOK, true
+}
+
+// printRows prints what `tally report` prints: each row, then the last
+// line.
+func (a app) printRows(rows []state.Row) int {
 	for i, name := range rowNames(rows) {
 		a.printEntry(name, rows[i].Seconds, rows[i].Models)
 	}
@@ -468,6 +517,11 @@ func (a app) printSums(sums map[string]*state.Sum, on map[string]bool) {
 // model.
 func (a app) printEntry(name string, seconds int64, counts map[string]reader.Counts) {
 	fmt.Fprintf(a.stdout, "%s: %s\n", name, duration(seconds))
+	a.printModels(counts)
+}
+
+// printModels prints one line for each model.
+func (a app) printModels(counts map[string]reader.Counts) {
 	models := make([]string, 0, len(counts))
 	for model := range counts {
 		models = append(models, model)
