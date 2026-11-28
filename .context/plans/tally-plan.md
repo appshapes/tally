@@ -777,6 +777,88 @@ item 541) and the facts of experiment E4:
       removed before a late reading takes its record with it. The total is by model and for the whole
       session: it says nothing of a work item, and no part of it is given to one.
 
+Settled on 2026-11-28 for step 5, with the owner's rulings of that day on work item 542 (section 8, points 2
+and 3, and the comments on the work item) and the facts of experiment E5:
+
+47. **A release that others can install.** Only this repository changes. A release is the owner's to call:
+    the steps 5a to 5c make one possible and cut none.
+    - **What a member gets.** The plugin's files of the last release's commit, and that release's binary
+      from this repository's release page. Nothing of what `master` holds since. Brigade's marketplace
+      names its plugin by a path on the default branch, and installs took unreleased skills that way
+      (2026-11-27). Tally starts with the pin that E5 measured.
+    - **The marketplace file** is `.claude-plugin/marketplace.json`, with the name `tally`, the owner
+      `appshapes` and one plugin, `tally`, whose source is
+      `{"source": "git-subdir", "url": "https://github.com/appshapes/tally.git", "path": "plugin", "sha": "<the release's commit>"}`.
+      Only the release's last step writes it. It is not in the tree before the first release, so nothing
+      can be installed before. A member adds the marketplace with no branch: `appshapes/tally`.
+    - **The version** is in `plugin/bin/VERSION` and in `plugin/.claude-plugin/plugin.json`, the same in
+      both, and it is `0.0.0` until the first release. Every release changes it: Claude Code finds an
+      update by the version, not by the commit (E5, answers 4 and 7).
+    - **The binaries** of a release are four files, `tally_<version>_<os>_<arch>`, for `darwin` and
+      `linux`, `arm64` and `amd64`, built with `CGO_ENABLED=0`, `-trimpath`, `-buildvcs=false`, the
+      toolchain of `go.mod` forced, and `-ldflags "-s -w -X main.version=<version>"`, so that the bytes
+      depend on the source and the version alone. `plugin/bin/checksums.txt` has one line for each,
+      `<64 hex digits>  <file name>`, in the order of the names; it is empty at `0.0.0`.
+    - **`tally version`** prints `tally <version>`, and `tally 0.0.0-dev` for a build with no version given.
+    - **The launcher** is `plugin/bin/tally`, a POSIX `sh` script, committed with mode 100755. The hooks
+      and the model's commands run it; it runs the binary. In this order:
+      1. It finds its own directory, through symbolic links. `HOME` not set: as in line 8 below.
+      2. **A developer's binary first.** When `$HOME/.local/state/tally/dev-binary` is a regular file
+         whose first line is an absolute path of a regular file that can be run, it runs that file with
+         every argument and its stdin untouched. `make dev-on` builds `bin/tally` and writes the pointer
+         with mode 0600; `make dev-off` removes it; `make plugin-dev` is `dev-on` and then
+         `claude --plugin-dir plugin`.
+      3. It reads `VERSION`: one line of digits, letters, `.`, `+` and `-`. Anything else, or `0.0.0`: as
+         in line 8, with `tally: not released: run make dev-on in a checkout of the repository`.
+      4. The platform, from `uname -sm`: `Darwin` or `Linux`; `arm64` or `aarch64` is `arm64`, `x86_64` or
+         `amd64` is `amd64`. Any other: as in line 8.
+      5. The binary's place is `$HOME/.local/state/tally/bin/<version>/tally`. When it is there and can be
+         run, the launcher runs it. That is all a warm call costs.
+      6. **A cold call of a hook never waits.** `hook SessionStart` starts the download in the
+         background, with its three standard streams closed, prints nothing and exits 0. Every other
+         hook prints nothing and exits 0. So the first session after an install counts from the first
+         hook that finds the binary, and such a session is not counted from its start.
+      7. **A cold call of a command downloads and then runs.** The download: the asset's line must be in
+         `checksums.txt`, or nothing is fetched; then
+         `curl -fsSL --proto =https --tlsv1.2 --max-time 120` from
+         `https://github.com/appshapes/tally/releases/download/v<version>/<file name>` into a new file in
+         the binary's directory, made with mode 0700 inside a directory of mode 0700; its SHA-256, by
+         `shasum -a 256` or `sha256sum`, must be the line's; then it is renamed into place. A file that
+         does not match is removed and never run. One download at a time: a directory
+         `<version>.lock` made with `mkdir` is the lock, and one older than ten minutes is taken over. A
+         command that finds a newer lock waits until the binary is in its place, for 130 seconds at most.
+      8. **When it cannot go on:** a hook prints nothing and exits 0, always. A command prints one line
+         on stderr that begins `tally: ` and exits 1.
+    - **Nothing else is sent.** The launcher makes one request for one file of this repository's
+      release, one time for each version. It sends no fact of the member or of a session.
+    - **The release's steps**, in `scripts/release.sh`, run as `make release version=<v> work_item=<n>`:
+      1. It refuses, with one line, and changes nothing: a version that is no `<n>.<n>.<n>`; a tree that
+         is not clean, untracked files too; a branch other than `master`; a `master` that is not origin's;
+         a tag `v<v>` that is there, here or on origin; no section `## [<v>]` in `CHANGELOG.md`; no green
+         run of `ci.yml` on the commit (a run in progress is waited for).
+      2. It writes the version into the two files, builds the four binaries (`make cross version=<v>`),
+         and writes `plugin/bin/checksums.txt`.
+      3. `make push message="<n>: Release <v>"`. It waits for a green run of `ci.yml` on that commit.
+      4. `git tag -a v<v> -m v<v>` on that commit, and `git push origin v<v>`.
+      5. It waits until `release.yml` has published the release.
+      6. It writes the marketplace file with that commit, and
+         `make push message="<n>: Point the marketplace at <v>"`. From then on members get the release.
+      With `DRY_RUN=1` it does line 2 in a copy of the tree and prints lines 3 to 6.
+    - **The release workflow**, `.github/workflows/release.yml`, on a tag `v*`: the tag's commit is on
+      `master`, and `ci.yml` is green on it; `plugin/bin/VERSION` is the tag's version;
+      `make cross` gives the checksums that are committed, byte for byte; then it publishes the
+      release with the four binaries and `checksums.txt`. A step that fails publishes nothing. It can
+      also be started by hand with `dry_run`, on any commit: all of it but the publishing.
+    - **`make checksums-check`**, in `make check`: at `0.0.0` the checksums file is empty; else a fresh
+      `make cross` of that version gives the committed file. And when the marketplace file is there:
+      it is the form above, and its `sha` is the commit of the tag `v<version>` when the clone knows
+      that tag.
+    - **What is the owner's**, and no step does it: to make the repository public, after a session of
+      his has read it for what should not be public; to call the first release; to protect the release
+      tags by a ruleset.
+    - **Not in it**: Windows; a listing in Brigade's marketplace; a signature beside the checksums; a
+      way to install with no network. Each needs the owner's word.
+
 Settled on 2026-11-28 for step 13, with the owner's rulings on work item 540 (his "C", and the sentence of
 `invariants.md`: section 8, point 6):
 
@@ -1438,6 +1520,120 @@ number. One of them was a fault of the plan: points 34 and 46 disagreed on what 
 with no board. Point 46 holds, point 34 says so now, and the two decision records name each other.
 **Work item 541 is done** and in the board's list for finished work; closing it is the owner's.
 
+### Step 5a. The launcher, the version and the developer's binary (work item 542)
+
+The first of three steps of work item 542. Read experiment E5 and point 47 first. Brigade's launcher is the
+model for this one: `git show v0.62.0:plugin/bin/brigade` in a checkout of appshapes/brigade. Carry over what
+point 47 names and nothing of its other hosts, its Windows part or its failure marker.
+
+**Do.** Of point 47: "The version", "`tally version`" and "The launcher". `plugin/bin/tally` becomes the
+script, and `.gitignore` no longer names it. `plugin/bin/VERSION` holds `0.0.0` and
+`plugin/bin/checksums.txt` is empty. The Makefile gets `dev-on` and `dev-off`, `plugin-dev` becomes `dev-on`
+and then `claude --plugin-dir plugin`, and `check` runs `sh -n` and `shellcheck -s sh` on the launcher (CI's
+job installs shellcheck when its runner has none, and prints its version). Every experiment script and page
+that says to build `plugin/bin/tally` says `make dev-on` now; no script writes to `plugin/bin/tally` any
+more. `plugin/hooks/hooks.json` does not change.
+
+**Done when** `make check` passes with a test for each line below, and the live line holds. The tests run
+the launcher as `/bin/sh <the script>`, in a copy of `plugin/bin` with a `VERSION` and a `checksums.txt` of
+their own, with a `HOME` of their own and a `PATH` that holds stand-ins for `curl` and `uname`.
+
+- The developer's binary: with the pointer, the launcher runs that file with the arguments, the stdin and
+  the exit code passed through. A pointer that names a path that is not absolute, a file that is not there,
+  a directory, or a file that cannot be run is passed over.
+- `0.0.0` and no pointer: `hook Stop` exits 0 with nothing on stdout or stderr; `report` exits 1 with the
+  line of point 47. A `VERSION` with a space in it: the same two.
+- A warm cache: the binary is run, with the arguments, the stdin and the exit code passed through, and
+  `curl` is not called.
+- A cold cache and a command: `curl` is called one time, for the URL of point 47; the file is in its
+  place with mode 0700 in a directory of mode 0700; the command's output is the binary's. A second call
+  does not call `curl`.
+- A file that does not match its checksum: exit 1, one line, nothing in the binary's place, no file left
+  beside it. An asset that `checksums.txt` does not name: exit 1, one line, and `curl` is not called.
+- A cold cache and `hook SessionStart`: it exits 0 with no output in under one second while the stand-in
+  for `curl` takes three; afterwards the binary is in its place. `hook Stop` on a cold cache: exit 0, no
+  output, and `curl` is not called.
+- Two commands at once on a cold cache: `curl` is called one time, and both run the binary.
+- A lock directory that is eleven minutes old is taken over. With a lock that is new, a command waits, and
+  runs the binary when the test puts it into its place.
+- `uname` says `SunOS sun4u`: a hook exits 0 with no output, a command exits 1 with one line. The same
+  with no `curl` on `PATH`, and with `HOME` not set.
+- The launcher reached through a symbolic link in another directory works as the script itself.
+- `tally version` prints `tally 0.0.0-dev`; built with `-X main.version=1.2.3` it prints `tally 1.2.3`.
+- `make dev-on` writes the pointer with mode 0600 and the path of `bin/tally`; `make dev-off` removes it.
+- Live: `make dev-on`, then step 3's `live.py <dir> sonnet ABCDEG`, within step 3's bounds: the hooks and
+  the commands run through the launcher. Then `make dev-off`.
+
+**Stop and ask if** a hook that goes through the launcher takes more than 50 milliseconds longer than the
+binary alone, on a warm cache or with the pointer (measure 20 calls of each); or the launcher needs a tool
+that macOS or a plain Linux does not have.
+
+### Step 5b. The release's build, script and workflow (work item 542)
+
+Not before Step 5a is reviewed. No release is cut in this step, and no tag is pushed.
+
+**Do.** Of point 47: "The binaries", "The release's steps" but its line 6, "The release workflow" and the
+first half of "`make checksums-check`". `make cross version=<v>` writes the four binaries and
+`dist/checksums.txt`. `CHANGELOG.md` gets a section `## [Unreleased]` with what the first release holds.
+Brigade's scripts are the model: `scripts/release-prep.sh`, `scripts/release-ci-check.sh` and
+`.github/workflows/release.yml` at `v0.62.0`. Carry over the order and the refusals; leave out the other
+packages, goreleaser, the release notes and the override of a red run.
+
+**Done when** each line below holds; a line that is no test has its output in the landing comment.
+
+- `make cross version=0.0.1` two times gives the same four files and the same `dist/checksums.txt`, byte
+  for byte. The same checksums come from `release.yml` started by hand with `dry_run` on that commit: put
+  the two side by side.
+- Each binary prints `tally 0.0.1` for `version` where it can be run, and `file` names its platform.
+- Each refusal of the release's line 1, made on purpose in a scratch clone: the one line, and nothing
+  changed.
+- `DRY_RUN=1 make release version=0.0.1 work_item=542`: the checksums, and lines 3 to 6 printed; the tree
+  is as it was, and no tag is made.
+- `release.yml` by hand with `dry_run`: green, and nothing published. With a `VERSION` that is not the
+  tag's, in a scratch branch: it fails at that line.
+- `make checksums-check`: passes at `0.0.0` with the empty file; fails with one line in the file.
+- `make check` and CI are green, and CI's job still ends in under ten minutes.
+
+**Stop and ask if** the checksums of this machine and of CI's runner differ; or a step needs a secret, a
+token or a permission that the workflow's own token does not have.
+
+### Step 5c. The marketplace, the page and the record (work item 542)
+
+Not before Step 5b is reviewed.
+
+**Do.** Of point 47: "The marketplace file", line 6 of "The release's steps" and the second half of
+"`make checksums-check`". In the README, a section "Install" for a member: the two commands, that a member
+who is asked to allow `tally` commands can allow them all, what the launcher fetches and from where, that it
+runs on macOS and Linux, how to update and how to remove it, and the three limits a member meets (points 33,
+34 and 46: a checkout that is not joined gives sums no id; the groups need a session; which sessions have a
+total of Claude Code's). The section "Use it from a checkout" stays, for a developer, with `make dev-on`.
+And a decision record with the next free number: how a release reaches a member, with E5's answers; why the
+entry is a pin and not a path or a branch; what the launcher fetches and checks; and the owner's four
+rulings on work item 542 in his words.
+
+**Done when** each line below holds.
+
+- A test writes the marketplace file for a commit and reads it back: the form of point 47, to the byte.
+- `make checksums-check` with a marketplace file: passes with the form of point 47; fails, with one line,
+  for a relative path, for a `sha` of 39 characters, for two plugins, and for another `url`.
+- `DRY_RUN=1 make release version=0.0.1 work_item=542` prints line 6 with the file it would write.
+- A rehearsal of an install, with no release: in a scratch branch of this repository, a marketplace file
+  whose entry pins `plugin` at a commit of this step, added in a configuration directory of its own as E5
+  did (`CLAUDE_CONFIG_DIR`): the install's commit is the pinned one, and its `hooks.json`, skill and
+  launcher are that commit's. With `0.0.0` its hooks exit 0 and do nothing. Remove the branch afterwards.
+- The README's "Install" section and the record are there, and `make check` holds the record in the index.
+
+While the repository is private, the rehearsal's entry may name the ssh URL, as E5's did; the file that a
+release writes names the `https` URL.
+
+**Stop and ask if** Claude Code refuses a `git-subdir` entry where E5's worked.
+
+Then the build of work item 542 is done: write the landing comment and move it to the board's list for
+finished work. **The first release is not part of it.** It is the owner's: his session reads the repository
+for what should not be public and reports to him; he makes the repository public; then he calls
+`make release version=0.1.0 work_item=<the release's work item>`, and the README's status line changes in
+the commit that names the changelog's section.
+
 ## 6. What to carry over from Brigade's removed build
 
 The build is in `appshapes/brigade` at commit 57b659c8. Read a file with `git show 57b659c8:<path>` in a
@@ -1467,8 +1663,9 @@ have no word.
    marketplace file in this repository. Ruled on 2026-11-28, in comments on work item 542: the repository is
    public at the first release, which is the owner's own action, after a session of his has read the
    repository for anything that should not be public; Tally is not listed in Brigade's marketplace; macOS
-   and Linux only. The build makes a release possible and cuts none: a release is the owner's to call. Its
-   text is not in section 5 yet.
+   and Linux only. The build makes a release possible and cuts none: a release is the owner's to call.
+   Experiment E5 measured how an install takes a plugin's files, and the marketplace pins the plugin to the
+   release's commit for it. Section 4, point 47; Steps 5a, 5b and 5c of section 5.
 6. **Sharing with the team**, off unless a member turns it on. No word: the owner ruled "no shared total for
    now" (section 8, point 1).
 7. **The other harnesses**: Codex CLI, Grok Build, Muse Code, Antigravity CLI. Brigade's removed build has
