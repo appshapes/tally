@@ -3,7 +3,7 @@
 
 usage: counts-on-the-real-board.py <the built tally>
 """
-import datetime, hashlib, json, os, shutil, subprocess, sys
+import datetime, hashlib, json, os, subprocess, sys
 
 TALLY = os.path.abspath(sys.argv[1])
 STATE = os.path.join(os.path.expanduser("~"), ".local", "state", "tally")
@@ -40,6 +40,7 @@ one = [i for i in open_items if i.get("roadmap") and i.get("tags")][0]
 os.makedirs(SESSIONS, mode=0o700, exist_ok=True)
 os.chmod(STATE, 0o700)
 p = os.path.join(SESSIONS, hashlib.sha256(b"review-step-13").hexdigest()[:32] + ".json")
+made = [p]
 json.dump({"v": 1, "session_id": "review-step-13", "files": {}, "on": [], "sums": {
     str(one["number"]): {"id": one["id"], "seconds": 600, "models": {"claude-sonnet-5-5": {
         "calls": 1, "input": 1, "output": 5, "cache_read": 0, "cache_write_5m": 0, "cache_write_1h": 0,
@@ -95,5 +96,17 @@ try:
     rc, pl, _ = tally("report")
     print("---- by model and the plain report are as before:", m.splitlines()[0] == "by model", "|", "on the board" not in m + pl)
 finally:
-    shutil.rmtree(STATE)
-    print("removed Tally's directory again:", not os.path.exists(STATE))
+    # Only what this check made. Since Step 5a Tally's directory also holds the developer's pointer and the
+    # release's binaries, so the directory is never removed whole.
+    for p in made:
+        for q in (p, p[:-len(".json")] + ".lock"):
+            try:
+                os.remove(q)
+            except FileNotFoundError:
+                pass
+    for d in (SESSIONS, STATE):
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+    print("removed this check's files again:", not any(os.path.exists(p) for p in made))

@@ -12,12 +12,18 @@ them is [ADR 0001](../../docs/decisions/0001-keep-time-and-tokens-per-work-item-
 2. Each step has **Do**, **Done when** and **Stop and ask if**. A step is done when every "Done when" line was
    shown on the running thing, and its output is in a comment on the step's work item: 538 for the first
    version, and for a later step the one that section 7 names.
-3. Where this plan is silent, unclear or wrong, stop and ask. Do not design around it. Write to the owner's
-   reviewing session with `brigade send`, or ask the owner, and wait. That session was
-   `reviewer-session-usage-rjae` until 2026-11-28. Since the hand-over of that day it is
-   `reviewer-session-usage-2-rjae`: before the first message to it, see on the roster that the session of
-   that name is the owner's. Every "the owner's session" and "the reviewing session" below means the one
-   that reviews at the time.
+3. Where this plan is silent, unclear or wrong, stop and ask. Do not design around it. Write to the
+   reviewing session with `brigade send`, or ask the owner, and wait. The reviewing session was the
+   owner's `reviewer-session-usage-rjae` until 2026-11-28, and on that day his
+   `reviewer-session-usage-2-rjae`. Since the owner's word of that same day it is **Frank's session
+   `reviewer-session-usage-frank`**: before the first message to it, see on the roster that the session of
+   that name is Frank's. Every "the owner's session", "the owner's reviewing session" and "the reviewing
+   session" below means the one that reviews at the time. **What is the owner's alone did not move with
+   the review**: a sentence of `invariants.md`, a change in Brigade, a release, making the repository
+   public, the reading of the repository before that, closing a work item and adding one to the board.
+   The reviewing session does not rule on any of them: it asks him, with
+   `brigade decision --to <his roster label> --card <work item>`, and his answer is a comment on the work
+   item.
 4. Build only what the step names. No option, flag, file or command that this plan does not name.
 5. The reviewing session's own checks are in `scripts/review/`, with a page that says what each does. A
    review tries what a step's list does not name, on the built command.

@@ -7,7 +7,7 @@ It writes a few session files of its own into Tally's directory (which must be e
 reports, works out the groups by itself from brigade's three answers, compares, and removes its files again.
 It prints numbers, ids' first characters, tags and roadmap titles: all of them the team's own board.
 """
-import hashlib, json, os, shutil, subprocess, sys
+import hashlib, json, os, subprocess, sys
 
 TALLY = os.path.abspath(sys.argv[1])
 STATE = os.path.join(os.path.expanduser("~"), ".local", "state", "tally")
@@ -65,8 +65,10 @@ sums_b[str(twice["number"])] = {"id": "0000000000000000", "seconds": 360, "model
 
 os.makedirs(SESSIONS, mode=0o700, exist_ok=True)
 os.chmod(STATE, 0o700)
+made = []
 for sid, sums in (("review-step-12-a", sums_a), ("review-step-12-b", sums_b)):
     p = os.path.join(SESSIONS, hashlib.sha256(sid.encode()).hexdigest()[:32] + ".json")
+    made.append(p)
     with open(p, "w") as f:
         json.dump({"v": 1, "session_id": sid, "files": {}, "on": [], "sums": sums}, f)
     os.chmod(p, 0o600)
@@ -101,10 +103,16 @@ try:
             key = "none"
         expect.setdefault(key, []).append((row["number"], row["id"]))
     got_groups = {g["key"]: [(r["number"], r["id"]) for r in g["rows"]] for g in got["groups"]}
-    print("groups as worked out here equal Tally's:", {k: sorted(v) for k, v in expect.items()} == {k: sorted(v) for k, v in got_groups.items()})
+    # Since Step 13 every roadmap item of the board has a block, also one that no row is in (the plan's point 43):
+    # the blocks with rows are compared with what was worked out here, and the others must be the board's own.
+    with_rows = {k: sorted(v) for k, v in got_groups.items() if v}
+    print("groups with rows, as worked out here, equal Tally's:", {k: sorted(v) for k, v in expect.items()} == with_rows)
+    empty = [k for k, v in got_groups.items() if not v]
+    print("blocks with no row are the board's own roadmap items, or 'none':",
+          all(k == "none" or (k.isdigit() and int(k) in r_by_number) for k in empty), "| %d of them" % len(empty))
     order = [g["key"] for g in got["groups"]]
-    listed = [str(r["number"]) for r in roadmap if str(r["number"]) in expect]
-    print("order of the blocks:", order, "| the roadmap's order first:", order[:len(listed)] == listed, "| then none and not_on_board last:", order[len(listed):])
+    listed = [str(r["number"]) for r in roadmap if r["number"] > 0]
+    print("order of the blocks:", order, "| all of the roadmap first, in its order:", order[:len(listed)] == listed, "| then:", order[len(listed):])
     for g in got["groups"]:
         ok_s = g["seconds"] == sum(r["seconds"] for r in g["rows"])
         ok_o = sum(m["output"] for m in g["models"].values()) == sum(m["output"] for r in g["rows"] for m in r["models"].values())
@@ -137,8 +145,14 @@ try:
         for k in keys:
             expect.setdefault(k, []).append((row["number"], row["id"]))
     got_groups = {(g["kind"], g["key"]): [(r["number"], r["id"]) for r in g["rows"]] for g in got["groups"]}
-    print("--by tag --json: exit %d, %d groups | equal to what was worked out here: %s" % (
-        rc, len(got["groups"]), {k: sorted(v) for k, v in expect.items()} == {k: sorted(v) for k, v in got_groups.items()}))
+    # Since Step 13 every tag of the board has a block, also one that no row is in.
+    with_rows = {k: sorted(v) for k, v in got_groups.items() if v}
+    board_tags = {t for i in work for t in (i.get("tags") or [])}
+    empty = [k for k, v in got_groups.items() if not v]
+    print("--by tag --json: exit %d, %d groups | the ones with rows equal what was worked out here: %s | the %d with no row are the board's own tags, or 'none': %s" % (
+        rc, len(got["groups"]), {k: sorted(v) for k, v in expect.items()} == with_rows, len(empty),
+        all((kind == "tag" and key in board_tags) or (kind, key) == ("other", "none") for kind, key in empty)))
+    print("every tag of the board has a block:", board_tags == {key for kind, key in got_groups if kind == "tag"})
     tag_keys = [g["key"] for g in got["groups"] if g["kind"] == "tag"]
     print("tags in the order of their names:", tag_keys == sorted(tag_keys), tag_keys)
 
@@ -154,5 +168,17 @@ try:
     rc, plain, err = tally("report")
     print("---- the made-up rows: the one with no id is %d, the one twice is %d, the roadmap item is %d" % (idless["number"], twice["number"], ritem["number"]))
 finally:
-    shutil.rmtree(STATE)
-    print("removed Tally's directory again:", not os.path.exists(STATE))
+    # Only what this check made. Since Step 5a Tally's directory also holds the developer's pointer and the
+    # release's binaries, so the directory is never removed whole.
+    for p in made:
+        for q in (p, p[:-len(".json")] + ".lock"):
+            try:
+                os.remove(q)
+            except FileNotFoundError:
+                pass
+    for d in (SESSIONS, STATE):
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+    print("removed this check's files again:", not any(os.path.exists(p) for p in made))
