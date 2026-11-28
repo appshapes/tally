@@ -591,15 +591,21 @@ continue."). Where one of them differs from a sentence elsewhere in this section
       and its time; a row's own model lines are not printed. No sum of all tokens and no percent: the
       kinds stay apart.
     - **A title or a tag is a teammate's words, and a model reads the report.** Only a roadmap item's
-      title is printed, and only cleaned, in this order: every run of white space becomes one space, a
-      line feed, a carriage return and a tab being white space; then every other character of the Unicode
-      classes Cc and Cf (control and format characters) is taken out; the white space at the two ends
-      goes; a `"` becomes `'`; and what is over 80 characters is cut and ends in `...`. So
-      "line one", a line feed and "line two" print as `line one line two`. It stands in double quotes
-      after the number. A roadmap item with no title, or one the third answer does not have, prints as
-      `roadmap 344`. A tag's name is cleaned the same way, without the quotes, and cut at 40 characters,
-      so that ` brigade` and `brigade` are one block; a tag that is empty after it is passed over, and a
-      work item whose tags are all passed over is in `no tag`. A work item's title is never printed.
+      title is printed, and only cleaned: every run of white space becomes one space, a line feed, a
+      carriage return and a tab being white space; every other character of the Unicode classes Cc and Cf
+      (control and format characters) is taken out, and taking one out never leaves two spaces side by
+      side ("a", a space, U+200B, a space, "b" is `a b`); the white space at the two ends goes; a `"`
+      becomes `'`; and what is over 80 characters is cut and ends in `...`. So "line one", a line feed and
+      "line two" print as `line one line two`. It stands in double quotes after the number. A roadmap item
+      with no title, or one the third answer does not have, prints as `roadmap 344`. A tag's name is
+      cleaned the same way and cut at 40 characters, so that ` brigade` and `brigade` are one block; a
+      tag that is empty after it is passed over, and a work item whose tags are all passed over is in
+      `no tag`. In Step 12 a tag's name stands with no quotes; **from Step 13 on it stands in double
+      quotes too**, `tag "brigade": 2 work items, 6 h 12 min`, because the review of Step 12 gave a work
+      item the tag `x: 99 work items, 9 h 0 min` and its header read
+      `tag x: 99 work items, 9 h 0 min: 1 work item, 2 min`. A work item's title is never printed.
+      **A limit that stays:** a character that does not show and is of neither class (a variation
+      selector, U+3164, U+115F, U+2800) stays, so two tags can look the same and be two blocks.
     - **By model.** The first line is `by model`. Then one model line for each model, with the counts of
       all rows added, in the order of `tally report` and with the two spaces in front that a model line
       has there. No time: seconds are kept for a work item, not for a model. Then the last line.
@@ -648,6 +654,16 @@ Settled at the review of Step 11 on 2026-11-28:
     has no id, and the one sign is the line on stderr at `tally on`. It is the limit of point 33, and the
     README says so when Tally is released (step 5).
 
+Settled at the review of Step 12 on 2026-11-28:
+
+44. **A test holds a rule, never a stopwatch.** `TestWritersAtOnceLoseNothing` of step 2 lets eight
+    writers add to one session's file, 25 times each, and each of them waits for the lock for the five
+    seconds of the product. On a machine under heavy load a writer waits longer, and the test fails; the
+    builder saw it at a load average of 16 to 75, also on a commit with none of its changes. What the test
+    is for is that no write is lost. So in this test the wait for the lock is two minutes, a hang catcher
+    and no bound, and the test says so in a comment; `TestLockIsGivenUpOn` is the test of the wait. A test
+    that fails now and then is corrected for good or taken out, never run again until it passes.
+
 Settled on 2026-11-28 for step 13, with the owner's rulings on work item 540 (his "C", and the sentence of
 `invariants.md`: section 8, point 6):
 
@@ -672,7 +688,7 @@ Settled on 2026-11-28 for step 13, with the owner's rulings on work item 540 (hi
     - **The lines.** After the report's first line comes one line more:
       `time and tokens are this machine's; the lines "on the board" count the board's work items, for all members`.
       A block's header is as in point 34 when it has a row, and `roadmap 344 "Usage": nothing counted` or
-      `tag brigade: nothing counted` when it has none; such a block has no model lines and no rows. Right
+      `tag "brigade": nothing counted` when it has none; such a block has no model lines and no rows. Right
       after the header of a block that has counts comes
 
       ```text
@@ -1086,9 +1102,30 @@ files and writes down each call and its environment.
 than five seconds together on the real board; or anything asks for a change in Brigade, of any size: the
 owner's words are "if there are Brigade changes then pause and discuss".
 
+**Steps 11b and 12 were built on 2026-11-28** by Frank's session (commits 29eea67 and bb8f459) and reviewed
+that day by the owner's session. The build holds every line of both. The review read the change whole, ran
+the gate, and tried the built command three ways. On the real board of team appshapes, with session files
+of its own: it worked out the groups by itself from `brigade`'s three answers, and they were Tally's, for
+`--by roadmap` and `--by tag`: the blocks in the roadmap's order, a roadmap item's own row in its block, a
+row with a foreign id for a number of the board in `not on this board`, a row with no id matched by its
+number, and the blocks adding up to the rows. On a stand-in board with hostile words: a title with a line
+feed, an escape character, a right-to-left override, a quote, a tab and 100 characters printed on one line
+as point 34 says, and a work item's title was never printed. And with no board, five ways, one of them a
+call that prints its answer and never ends: the plain report, byte for byte, the one line, exit 0, ten
+seconds for the one that hangs, and no process left. What the review found is small and is in points 34
+(a tag in quotes) and 44, and in the two steps below.
+
+### Step 12b. One test of step 2 no longer holds a stopwatch (work item 540)
+
+**Do.** Point 44 of section 4, in `internal/state/state_test.go`, and nothing else. One commit.
+
+**Done when** `go test -race -count=20 -run TestWritersAtOnceLoseNothing ./internal/state` passes, and
+`make check` passes. Say in the landing comment what error the test gave when it failed under load. If it
+was any other than `timed out waiting for the session's lock`, stop and ask.
+
 ### Step 13. The board's counts in the report (work item 540, the owner's "C")
 
-Not before Step 12 is reviewed.
+After Step 12b, with no review between the two: write after Step 13.
 
 **Do.** Point 43 of section 4, in `cmd/tally`. In the same commit:
 - In `docs/agent/repository/invariants.md`, under "It measures; the model does not estimate.", the sentence
@@ -1111,10 +1148,15 @@ the `brigade` of Step 12's tests, with a `created_at` on each work item, and a c
   block `roadmap 600 "Empty": nothing counted` with `1 work item, 1 open, 0 closed, 1 created in the last
   30 days` and nothing under it; `under no roadmap item` with `1 work item, 1 open, 0 closed, 0 created …`;
   `not on this board` and `no work item` with no line of counts.
-- **By tag**, same board: `tag brigade` with `2 work items, 2 open, 0 closed, 1 created …`, `tag cavalry`
-  with `1 work item, 0 open, 1 closed, 0 created …`, `tag server` with `1 work item, 1 open, …`, `no tag`
+- **By tag**, same board: `tag "brigade"` with `2 work items, 2 open, 0 closed, 1 created …`,
+  `tag "cavalry"` with `1 work item, 0 open, 1 closed, 0 created …`, `tag "server"` with
+  `1 work item, 1 open, …`, `no tag`
   with 501 and 601: `2 work items, 2 open, 0 closed, 1 created …`. `roadmap items` has no line of counts.
-- A tag that only a work item with no row has: its block is `tag <name>: nothing counted` with its counts.
+- A tag that only a work item with no row has: its block is `tag "<name>": nothing counted` with its
+  counts.
+- A tag's name stands in double quotes in every header, with a row or with none: a work item with the tag
+  `x: 99 work items, 9 h 0 min` has the header `tag "x: 99 work items, 9 h 0 min": 1 work item, …`. The
+  tests of Step 12 that hold a tag's header change for it, and for nothing else.
 - A work item created exactly 30 times 24 hours before the clock counts as created in the last 30 days;
   one second earlier does not. A `created_at` that is no time, or is not there: counted in all, open or
   closed, and not as created.
