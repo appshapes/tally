@@ -6,6 +6,9 @@
 //	tally                   what this session works on, and what it has added to each
 //	tally report            every work item this machine has added to: time and tokens
 //
+// A machine can hold the boards of two teams, and both can have one number:
+// the report adds by number and by the work item's id on its board.
+//
 // It is also the program the plugin's hooks run, as `tally hook <event>`.
 //
 // The plan (.context/plans/tally-plan.md, section 4) has the rules.
@@ -217,7 +220,7 @@ func (a app) sayLeftOut(paths []string) {
 // ask asks brigade for a work item. known is false only when the board
 // says it has no such work item. With no brigade on PATH, and for any
 // other outcome, the number is taken with an empty id; the other outcomes
-// print one line.
+// print one line. An id that is no id (state.ValidID) is such an outcome.
 func (a app) ask(number int64) (id string, known bool) {
 	brigade := lookPath("brigade", a.env("PATH"))
 	if brigade == "" {
@@ -253,9 +256,9 @@ func (a app) ask(number int64) (id string, known bool) {
 		} `json:"error"`
 	}
 	switch err := json.Unmarshal(out, &answer); {
-	case err == nil && answer.OK != nil && *answer.OK:
+	case err == nil && answer.OK != nil && *answer.OK && (answer.Result.Item.ID == "" || state.ValidID(answer.Result.Item.ID)):
 		return answer.Result.Item.ID, true
-	case err == nil && answer.OK != nil && answer.Error.Code == "not_found":
+	case err == nil && answer.OK != nil && !*answer.OK && answer.Error.Code == "not_found":
 		return "", false
 	}
 	fmt.Fprintf(a.stderr, "tally: brigade gave no answer for work item %d; it is taken without its id\n", number)
@@ -340,27 +343,71 @@ func (a app) report(words []string, asJSON bool) int {
 	for _, name := range leftOut {
 		fmt.Fprintf(a.stderr, "tally: left out %s: it is no session file of this version\n", name)
 	}
-	sums := state.Total(sessions)
+	rows := state.Rows(sessions)
 	if len(nums) == 1 {
-		key := strconv.FormatInt(nums[0], 10)
-		one := map[string]*state.Sum{}
-		if sum, ok := sums[key]; ok {
-			one[key] = sum
+		var one []state.Row
+		for _, row := range rows {
+			if row.Number != nil && *row.Number == nums[0] {
+				one = append(one, row)
+			}
 		}
-		sums = one
-		if len(one) == 0 && !asJSON {
-			fmt.Fprintf(a.stdout, "%s: nothing counted\n%s\n", key, lastLine)
+		rows = one
+		if len(rows) == 0 && !asJSON {
+			fmt.Fprintf(a.stdout, "%d: nothing counted\n%s\n", nums[0], lastLine)
 			return exitOK
 		}
 	}
 	if asJSON {
+		// A list with no row prints as `[]`: json/v2 writes a nil slice so.
 		return a.printJSON(struct {
-			Sums map[string]*state.Sum `json:"sums"`
-		}{sums})
+			Rows []state.Row `json:"rows"`
+		}{rows})
 	}
-	a.printSums(sums, nil)
+	for i, name := range rowNames(rows) {
+		a.printEntry(name, rows[i].Seconds, rows[i].Models)
+	}
 	fmt.Fprintln(a.stdout, lastLine)
 	return exitOK
+}
+
+// shortID is how many characters of an id a row's name shows.
+const shortID = 8
+
+// rowNames gives each row's name as it is printed. A number with one row
+// is the number alone. A number with several rows names each by the first
+// characters of its id, `346 (id 9f3c1a20)`, and the row with no id as
+// `346 (id not known)`; an id whose first characters are those of another
+// id of the same number prints whole.
+func rowNames(rows []state.Row) []string {
+	short := func(id string) string { return id[:min(shortID, len(id))] }
+	names := make([]string, len(rows))
+	for i, row := range rows {
+		if row.Number == nil {
+			names[i] = "no work item"
+			continue
+		}
+		names[i] = strconv.FormatInt(*row.Number, 10)
+		var others []string
+		for j, other := range rows {
+			if j != i && other.Number != nil && *other.Number == *row.Number {
+				others = append(others, other.ID)
+			}
+		}
+		switch {
+		case len(others) == 0:
+		case row.ID == "":
+			names[i] += " (id not known)"
+		default:
+			id := short(row.ID)
+			for _, other := range others {
+				if other != "" && short(other) == id {
+					id = row.ID
+				}
+			}
+			names[i] += " (id " + id + ")"
+		}
+	}
+	return names
 }
 
 func (a app) printJSON(v any) int {
@@ -413,21 +460,27 @@ func (a app) printSums(sums map[string]*state.Sum, on map[string]bool) {
 		if on[key] {
 			name += " (on)"
 		}
-		fmt.Fprintf(a.stdout, "%s: %s\n", name, duration(sum.Seconds))
-		models := make([]string, 0, len(sum.Models))
-		for model := range sum.Models {
-			models = append(models, model)
+		a.printEntry(name, sum.Seconds, sum.Models)
+	}
+}
+
+// printEntry prints one work item's time, and then one line for each
+// model.
+func (a app) printEntry(name string, seconds int64, counts map[string]reader.Counts) {
+	fmt.Fprintf(a.stdout, "%s: %s\n", name, duration(seconds))
+	models := make([]string, 0, len(counts))
+	for model := range counts {
+		models = append(models, model)
+	}
+	// By name, and "model not given" last.
+	sort.Slice(models, func(i, j int) bool {
+		if (models[i] == "") != (models[j] == "") {
+			return models[j] == ""
 		}
-		// By name, and "model not given" last.
-		sort.Slice(models, func(i, j int) bool {
-			if (models[i] == "") != (models[j] == "") {
-				return models[j] == ""
-			}
-			return models[i] < models[j]
-		})
-		for _, model := range models {
-			fmt.Fprintf(a.stdout, "  %s\n", modelLine(model, sum.Models[model]))
-		}
+		return models[i] < models[j]
+	})
+	for _, model := range models {
+		fmt.Fprintf(a.stdout, "  %s\n", modelLine(model, counts[model]))
 	}
 }
 

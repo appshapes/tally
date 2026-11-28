@@ -21,6 +21,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -55,7 +56,8 @@ var (
 	ErrNotPrivate = errors.New("a symbolic link or a file is in the place of Tally's own")
 	// ErrNotASession: the file is no session file of this build: no JSON,
 	// another "v", another session than its name, a negative number in
-	// its sums, or over the cap.
+	// its sums, a sum under a key that is no work item's number, an entry
+	// of `on` whose number is not over 0, or over the cap.
 	ErrNotASession = errors.New("not a session file of this version")
 	// ErrLocked: another process held the session's lock for LockWait.
 	ErrLocked = errors.New("timed out waiting for the session's lock")
@@ -80,8 +82,48 @@ type Turn struct {
 
 // Sum is what a session added to one work item.
 type Sum struct {
+	// ID is the work item's id on its board. A machine can hold the boards
+	// of two teams, and both can have one number: the id tells their sums
+	// apart. It is empty when Brigade gave none, in a file that was written
+	// before a sum kept it, and always for "no work item". A sum that has
+	// an id keeps it.
+	ID      string                   `json:"id,omitzero"`
 	Seconds int64                    `json:"seconds"`
 	Models  map[string]reader.Counts `json:"models"`
+}
+
+// MaxIDBytes is the most characters an id has.
+const MaxIDBytes = 64
+
+// ValidID says if a text can be a work item's id: 1 to MaxIDBytes
+// characters, each one a digit, a letter `a` to `z` or `A` to `Z`, `-` or
+// `_`. Brigade's ids are 16 hex digits; the rule is wider so that another
+// form does not break Tally, and narrow enough that an id can be printed.
+func ValidID(id string) bool {
+	if len(id) < 1 || len(id) > MaxIDBytes {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		switch c := id[i]; {
+		case c >= '0' && c <= '9', c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c == '-', c == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// sumKey is the key of a work item's sum: its number.
+func sumKey(number int64) string { return strconv.FormatInt(number, 10) }
+
+// keyNumber gives the number that a key of the sums names. ok is false for
+// a key that sumKey does not write: "no work item" too.
+func keyNumber(key string) (number int64, ok bool) {
+	n, err := strconv.ParseInt(key, 10, 64)
+	if err != nil || n <= 0 || sumKey(n) != key {
+		return 0, false
+	}
+	return n, true
 }
 
 // Session is one session's file.
@@ -296,9 +338,25 @@ func readSession(path string) (*Session, error) {
 	if err := json.Unmarshal(data, &s); err != nil || s.V != Version || s.SessionID == "" {
 		return nil, ErrNotASession
 	}
-	for _, sum := range s.Sums {
+	// An id that is no id is read as none: the file is no error. A number
+	// that is not over 0 is no work item's: Tally writes no such entry.
+	for i := range s.On {
+		if s.On[i].Number <= 0 {
+			return nil, ErrNotASession
+		}
+		if !ValidID(s.On[i].ID) {
+			s.On[i].ID = ""
+		}
+	}
+	for key, sum := range s.Sums {
+		if _, ok := keyNumber(key); !ok && key != NoWorkItem {
+			return nil, ErrNotASession
+		}
 		if sum == nil {
 			continue
+		}
+		if key == NoWorkItem || !ValidID(sum.ID) {
+			sum.ID = ""
 		}
 		if sum.Seconds < 0 {
 			return nil, ErrNotASession

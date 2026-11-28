@@ -27,7 +27,14 @@ var t0 = time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 //	500  an answer that is no JSON
 //	503  an error that is not "not_found"
 //	900  no answer for thirty seconds
-//	else the work item, with the id `id-<number>`
+//	601  the work item, with an id of 65 characters
+//	602  the work item, with an id that has a space
+//	603  the work item, with an id that has a control character
+//	604  the work item, with an id of 64 characters
+//	605  the work item, with an empty id
+//	606  the work item, with an id that has a space, and an error's code too
+//	else the work item, with the id `id-<number>`, or with the id in
+//	     $HOME/brigade-id when that file is there: another board
 //
 // It writes the names of its environment variables to $HOME/brigade-env.
 func TestMain(m *testing.M) {
@@ -55,8 +62,26 @@ func TestMain(m *testing.M) {
 		os.Exit(4)
 	case "900":
 		time.Sleep(30 * time.Second)
+	case "606":
+		fmt.Println(`{"ok":true,"protocol_version":"1","result":{"verb":"show","item":{"id":"id 606","number":606}},"error":{"code":"not_found"}}`)
 	default:
-		fmt.Printf(`{"ok":true,"protocol_version":"1","result":{"verb":"show","item":{"id":"id-%s","number":%s,"closed":true}}}`+"\n", number, number)
+		id := "id-" + number
+		if other, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "brigade-id")); err == nil {
+			id = string(other)
+		}
+		switch number {
+		case "601":
+			id = strings.Repeat("a", 65)
+		case "602":
+			id = "id 602"
+		case "603":
+			id = `id\u0007603`
+		case "604":
+			id = strings.Repeat("a", 64)
+		case "605":
+			id = ""
+		}
+		fmt.Printf(`{"ok":true,"protocol_version":"1","result":{"verb":"show","item":{"id":"%s","number":%s,"closed":true}}}`+"\n", id, number)
 	}
 	os.Exit(0)
 }
@@ -463,10 +488,10 @@ func TestWhatTheCommandsPrint(t *testing.T) {
 	if status.SessionID != "s-1" || len(status.On) != 1 || status.On[0].ID != "id-346" || status.Sums["346"].Models[fable].CacheWrite1h != 25 || len(status.Sums) != 3 {
 		t.Fatalf("tally --json: %+v", status)
 	}
-	if got := w.ok("report", "99", "--json"); got != `{"sums":{"99":{"seconds":59,"models":{}}}}`+"\n" {
+	if got := w.ok("report", "99", "--json"); got != `{"rows":[{"number":99,"id":"","seconds":59,"models":{}}]}`+"\n" {
 		t.Fatalf("report 99 --json printed %q", got)
 	}
-	if got := w.ok("report", "--json", "7"); got != `{"sums":{}}`+"\n" {
+	if got := w.ok("report", "--json", "7"); got != `{"rows":[]}`+"\n" {
 		t.Fatalf("report 7 --json printed %q", got)
 	}
 
@@ -527,5 +552,233 @@ func TestCommandThatWaitedAtItsOwnDialog(t *testing.T) {
 	s = w.session()
 	if s.Sums["346"].Seconds != 10 || s.Sums[state.NoWorkItem].Seconds != 10 {
 		t.Fatalf("346 has %d seconds and no work item %d; want 10 and 10", s.Sums["346"].Seconds, s.Sums[state.NoWorkItem].Seconds)
+	}
+}
+
+// Step 11. A sum keeps its work item's id, and `tally report` adds by
+// number and by id.
+
+// `tally on 346`, a call, and `tally off 346`, all inside one turn: the
+// sum of 346 has the id. The settle of `off` gives it before the set
+// changes.
+func TestSumHasTheIDAfterOnAndOffInOneTurn(t *testing.T) {
+	w := newWorld(t).withBrigade()
+	transcript := filepath.Join(w.home, "t.jsonl")
+	w.hook(transcript, func(s *state.Session) { s.Prompt(w.now) })
+	w.ok("on", "346")
+	appendTo(t, transcript, stamped("msg_for_346", 20))
+	w.now = t0.Add(30 * time.Second)
+	w.ok("off", "346")
+	s := w.session()
+	if got := s.Sums["346"]; len(s.On) != 0 || got == nil || got.ID != "id-346" || got.Seconds != 20 || got.Models[fable].Calls != 1 {
+		t.Fatalf("on %+v, the sum of 346 %+v; want nothing on, and the id, 20 seconds and one call", s.On, got)
+	}
+	// `tally --json` shows a sum's id.
+	if got := w.ok("--json"); !strings.Contains(got, `"346":{"id":"id-346","seconds":20,`) {
+		t.Fatalf("tally --json printed %q", got)
+	}
+}
+
+// A sum of 346 that was made with no id, because brigade gave none; then
+// `tally on 346` gets the id: the entry of `on` and the sum both have it.
+func TestSumTakesTheIDThatALaterOnGets(t *testing.T) {
+	w := newWorld(t)
+	transcript := filepath.Join(w.home, "t.jsonl")
+	w.hook(transcript, func(s *state.Session) { s.Prompt(w.now) })
+	w.ok("on", "346") // no brigade on PATH: no id
+	appendTo(t, transcript, stamped("msg_1", 20))
+	w.now = t0.Add(30 * time.Second)
+	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil, false) })
+	if s := w.session(); s.On[0].ID != "" || s.Sums["346"].ID != "" || s.Sums["346"].Seconds != 30 {
+		t.Fatalf("before brigade answers: on %+v, the sum %+v", s.On, s.Sums["346"])
+	}
+	w.withBrigade()
+	w.ok("on", "346")
+	if s := w.session(); len(s.On) != 1 || s.On[0].ID != "id-346" || s.Sums["346"].ID != "id-346" || s.Sums["346"].Seconds != 30 {
+		t.Fatalf("after brigade answered: on %+v, the sum %+v", s.On, s.Sums["346"])
+	}
+}
+
+// An id of 65 characters, an id with a space and an id with a control
+// character are each taken as no id, whatever else the answer holds, with the one line on stderr, and the
+// number is on. An id of 64 characters is an id. An answer with an empty
+// id prints no line, and the number is on with no id.
+func TestIDThatIsNoID(t *testing.T) {
+	w := newWorld(t).withBrigade()
+	code, stdout, stderr := w.tally("on", "601", "602", "603", "604", "605", "606")
+	if code != 0 || stdout != "on: 601, 602, 603, 604, 605, 606\n" {
+		t.Fatalf("exit %d, %q, %q", code, stdout, stderr)
+	}
+	want := ""
+	for _, n := range []string{"601", "602", "603", "606"} {
+		want += "tally: brigade gave no answer for work item " + n + "; it is taken without its id\n"
+	}
+	if stderr != want {
+		t.Fatalf("stderr %q, want %q", stderr, want)
+	}
+	wantOn := []state.WorkItem{{Number: 601}, {Number: 602}, {Number: 603}, {Number: 604, ID: strings.Repeat("a", 64)}, {Number: 605}, {Number: 606}}
+	if s := w.session(); fmt.Sprint(s.On) != fmt.Sprint(wantOn) {
+		t.Fatalf("on %+v, want %+v", s.On, wantOn)
+	}
+}
+
+// The rows of `tally report`: the sums of a machine's sessions by number
+// and by id, as text and as JSON.
+func TestReportAddsByNumberAndID(t *testing.T) {
+	const idA, idB = "aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"
+	type sum struct {
+		id             string
+		seconds, input int64
+	}
+	line := func(name string, seconds, input int64) string {
+		return fmt.Sprintf("%s: %d min\n  %s: 1 calls, input %d, output 0, cache read 0, cache write 0\n", name, seconds/60, fable, input)
+	}
+	for name, c := range map[string]struct {
+		sums []sum
+		want string
+		ids  []string
+	}{
+		"a: the same id in both": {[]sum{{idA, 120, 5}, {idA, 60, 2}},
+			strings.Replace(line("346", 180, 7), "1 calls", "2 calls", 1), []string{idA}},
+		"b: two ids": {[]sum{{idB, 120, 5}, {idA, 60, 2}},
+			line("346 (id aaaaaaaa)", 60, 2) + line("346 (id bbbbbbbb)", 120, 5), []string{idA, idB}},
+		"c: one id and one sum with no id": {[]sum{{"", 120, 5}, {idA, 60, 2}},
+			strings.Replace(line("346", 180, 7), "1 calls", "2 calls", 1), []string{idA}},
+		"d: two ids and one sum with no id": {[]sum{{"", 120, 5}, {idB, 60, 2}, {idA, 180, 1}},
+			line("346 (id aaaaaaaa)", 180, 1) + line("346 (id bbbbbbbb)", 60, 2) + line("346 (id not known)", 120, 5), []string{idA, idB, ""}},
+		"e: two ids that begin with the same 8 characters": {[]sum{{"aaaaaaaa2", 120, 5}, {"aaaaaaaa1", 60, 2}, {idB, 180, 1}},
+			line("346 (id aaaaaaaa1)", 60, 2) + line("346 (id aaaaaaaa2)", 120, 5) + line("346 (id bbbbbbbb)", 180, 1), []string{"aaaaaaaa1", "aaaaaaaa2", idB}},
+	} {
+		w := newWorld(t)
+		var seconds, input int64
+		for i, one := range c.sums {
+			id := fmt.Sprintf("s-%d", i)
+			if err := w.dir().Update(id, func(s *state.Session, _ bool) error {
+				s.Sums = map[string]*state.Sum{
+					"346":            {ID: one.id, Seconds: one.seconds, Models: map[string]reader.Counts{fable: {Calls: 1, Input: one.input}}},
+					"99":             {Seconds: 60, Models: map[string]reader.Counts{fable: {Calls: 1, Input: 1}}},
+					state.NoWorkItem: {Seconds: 60, Models: map[string]reader.Counts{fable: {Calls: 1, Input: 1}}},
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			seconds, input = seconds+one.seconds+120, input+one.input+2
+		}
+		n := int64(len(c.sums))
+		others := func(name string) string {
+			return strings.Replace(line(name, 60*n, n), "1 calls", fmt.Sprint(n, " calls"), 1)
+		}
+		if got, want := w.ok("report"), others("99")+c.want+others("no work item")+lastLine+"\n"; got != want {
+			t.Errorf("%s: report printed:\n%s\nwant:\n%s", name, got, want)
+		}
+		// `tally report 346` prints every row of 346.
+		if got, want := w.ok("report", "346"), c.want+lastLine+"\n"; got != want {
+			t.Errorf("%s: report 346 printed:\n%s\nwant:\n%s", name, got, want)
+		}
+		// The JSON has the rows in the order of the printed ones, and they add
+		// up to what the session files hold.
+		var all, of346 struct {
+			Rows []struct {
+				Number  *int64                   `json:"number"`
+				ID      string                   `json:"id"`
+				Seconds int64                    `json:"seconds"`
+				Models  map[string]reader.Counts `json:"models"`
+			} `json:"rows"`
+		}
+		if err := json.Unmarshal([]byte(w.ok("report", "--json")), &all); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(w.ok("report", "346", "--json")), &of346); err != nil {
+			t.Fatal(err)
+		}
+		var ids []string
+		for _, row := range of346.Rows {
+			ids = append(ids, row.ID)
+		}
+		if fmt.Sprint(ids) != fmt.Sprint(c.ids) {
+			t.Errorf("%s: report 346 --json has the ids %q, want %q", name, ids, c.ids)
+		}
+		var gotSeconds, gotInput, gotCalls int64
+		for i, row := range all.Rows {
+			gotSeconds, gotInput, gotCalls = gotSeconds+row.Seconds, gotInput+row.Models[fable].Input, gotCalls+row.Models[fable].Calls
+			switch {
+			case i == 0 && (row.Number == nil || *row.Number != 99):
+				t.Errorf("%s: the first row is %+v, want 99", name, row)
+			case i > 0 && i < len(all.Rows)-1 && (row.Number == nil || *row.Number != 346 || row.ID != c.ids[i-1]):
+				t.Errorf("%s: row %d is %+v, want 346 with the id %q", name, i, row, c.ids[i-1])
+			case i == len(all.Rows)-1 && (row.Number != nil || row.ID != ""):
+				t.Errorf("%s: the last row is %+v, want no work item", name, row)
+			}
+		}
+		if len(all.Rows) != len(c.ids)+2 || gotSeconds != seconds || gotInput != input || gotCalls != 3*n {
+			t.Errorf("%s: %d rows add up to %d seconds, input %d, %d calls; the files hold %d, %d, %d", name, len(all.Rows), gotSeconds, gotInput, gotCalls, seconds, input, 3*n)
+		}
+	}
+}
+
+// `tally report --json` prints `{"rows": [...]}`; the entry of "no work
+// item" has `"number": null`; with no session file it prints an empty list.
+func TestReportAsJSON(t *testing.T) {
+	w := newWorld(t)
+	if got := w.ok("report", "--json"); got != `{"rows":[]}`+"\n" {
+		t.Fatalf("report --json with no session file printed %q", got)
+	}
+	if err := w.dir().Update("s-1", func(s *state.Session, _ bool) error {
+		s.Sums = map[string]*state.Sum{
+			"346":            {ID: "9f3c1a20e06c6189", Seconds: 3900, Models: map[string]reader.Counts{fable: {Calls: 2, Output: 9}}},
+			"99":             {Seconds: 59},
+			state.NoWorkItem: {Seconds: 300, Models: map[string]reader.Counts{}},
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	counts := `{"calls":2,"input":0,"output":9,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0,"cache_write_unsplit":0,"fast_calls":0}`
+	want := `{"rows":[{"number":99,"id":"","seconds":59,"models":{}},` +
+		`{"number":346,"id":"9f3c1a20e06c6189","seconds":3900,"models":{"` + fable + `":` + counts + `}},` +
+		`{"number":null,"id":"","seconds":300,"models":{}}]}` + "\n"
+	if got := w.ok("report", "--json"); got != want {
+		t.Fatalf("report --json printed:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// On a machine that holds the boards of two teams, each with a work item
+// 346: a session of each team adds to its own row.
+func TestTwoBoardsWithOneNumber(t *testing.T) {
+	w := newWorld(t).withBrigade()
+	turn := func(w *world, session string) {
+		t.Helper()
+		transcript := filepath.Join(w.home, session+".jsonl")
+		if err := w.dir().Update(session, func(s *state.Session, _ bool) error {
+			s.Baseline(transcript, t0)
+			s.Prompt(t0)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		w.ok("on", "346")
+		appendTo(t, transcript, stamped("msg_"+session, 50))
+		if err := w.dir().Update(session, func(s *state.Session, _ bool) error {
+			if _, err := s.Read(transcript, t0.Add(60*time.Second)); err != nil {
+				return err
+			}
+			s.Stop(t0.Add(60*time.Second), nil, false)
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn(w, "s-1")
+	other := *w
+	other.env = map[string]string{"HOME": w.home, "PATH": w.env["PATH"], sessionVariable: "s-2"}
+	if err := os.WriteFile(filepath.Join(w.home, "brigade-id"), []byte("0123456789abcdef"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	turn(&other, "s-2")
+	want := "346 (id 01234567): 1 min\n  " + fable + ": 1 calls, input 1,000, output 1, cache read 0, cache write 0\n" +
+		"346 (id id-346): 1 min\n  " + fable + ": 1 calls, input 1,000, output 1, cache read 0, cache write 0\n" + lastLine + "\n"
+	if got := w.ok("report", "346"); got != want {
+		t.Fatalf("report 346 printed:\n%s\nwant:\n%s", got, want)
 	}
 }

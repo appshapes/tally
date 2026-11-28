@@ -1,8 +1,9 @@
 package state
 
 import (
+	"math"
+	"slices"
 	"sort"
-	"strconv"
 	"time"
 	"unicode/utf8"
 
@@ -68,8 +69,8 @@ func (s *Session) Read(transcript string, now time.Time) (leftOut []string, err 
 // With neither it is dropped.
 func (s *Session) Add(res reader.Result) {
 	for model, counts := range res.Models {
-		for i, key := range s.keys() {
-			sum := s.sum(key)
+		for i := range s.keys() {
+			sum := s.target(i)
 			part := sum.Models[model]
 			part.Add(shareCounts(counts, len(s.keys()), i))
 			sum.Models[model] = part
@@ -195,20 +196,30 @@ func (s *Session) Cut(now time.Time) {
 }
 
 // SetOn adds work items to the set. One that is on already keeps its
-// place, and takes the id when it had none.
+// place, and takes the id when it had none. When a work item gets an id
+// here, as a new entry or as one that had none, the session's sum of that
+// number takes it too, when there is such a sum and it has no id.
 func (s *Session) SetOn(items []WorkItem) {
 	for _, item := range items {
-		found := false
+		if !ValidID(item.ID) {
+			item.ID = ""
+		}
+		found, gotID := false, false
 		for i := range s.On {
 			if s.On[i].Number == item.Number {
 				found = true
-				if s.On[i].ID == "" {
+				if s.On[i].ID == "" && item.ID != "" {
 					s.On[i].ID = item.ID
+					gotID = true
 				}
 			}
 		}
 		if !found {
 			s.On = append(s.On, item)
+			gotID = item.ID != ""
+		}
+		if sum := s.Sums[sumKey(item.Number)]; gotID && sum != nil && sum.ID == "" {
+			sum.ID = item.ID
 		}
 	}
 }
@@ -252,9 +263,20 @@ func wholeSeconds(d time.Duration) int64 {
 
 // addSeconds adds seconds to the work items the session is on, in shares.
 func (s *Session) addSeconds(seconds int64) {
-	for i, key := range s.keys() {
-		s.sum(key).Seconds += share(seconds, len(s.keys()), i)
+	for i := range s.keys() {
+		s.target(i).Seconds += share(seconds, len(s.keys()), i)
 	}
+}
+
+// target gives the sum that seconds and counts are added to for the i-th
+// key of keys. A sum that has no id takes the id that its work item has in
+// `on`. A sum that has one keeps it, and "no work item" never has one.
+func (s *Session) target(i int) *Sum {
+	sum := s.sum(s.keys()[i])
+	if i < len(s.On) && sum.ID == "" && ValidID(s.On[i].ID) {
+		sum.ID = s.On[i].ID
+	}
+	return sum
 }
 
 // keys gives the keys of the sums that a count is added to now: the
@@ -266,7 +288,7 @@ func (s *Session) keys() []string {
 	}
 	keys := make([]string, len(s.On))
 	for i, item := range s.On {
-		keys[i] = strconv.FormatInt(item.Number, 10)
+		keys[i] = sumKey(item.Number)
 	}
 	return keys
 }
@@ -310,28 +332,98 @@ func shareCounts(c reader.Counts, n, i int) reader.Counts {
 	}
 }
 
-// Total adds up the sums of several sessions by work item.
-func Total(sessions []*Session) map[string]*Sum {
-	total := map[string]*Sum{}
+// Row is what all the sessions of a machine added to one work item of one
+// board.
+type Row struct {
+	// Number is the work item's number, and nil for "no work item".
+	Number *int64 `json:"number"`
+	// ID is the work item's id on its board, or empty when no sum of the
+	// row has one.
+	ID      string                   `json:"id"`
+	Seconds int64                    `json:"seconds"`
+	Models  map[string]reader.Counts `json:"models"`
+}
+
+// add adds a sum to the row.
+func (r *Row) add(sum *Sum) {
+	// As a count does, the seconds stop at the largest number and never
+	// wrap to a negative one.
+	if r.Seconds += sum.Seconds; r.Seconds < 0 {
+		r.Seconds = math.MaxInt64
+	}
+	for model, counts := range sum.Models {
+		part := r.Models[model]
+		part.Add(counts)
+		r.Models[model] = part
+	}
+}
+
+// Rows adds up the sums of several sessions by work item: by number and by
+// id, because two boards can have one number. For each number:
+//
+//   - when no sum of the number has an id, or all the ids are the same
+//     one: one row, with every sum of the number added, the ones with no
+//     id too;
+//   - when the sums have two or more ids: one row for each id, in the
+//     order of the ids, and after them one row for the sums with no id,
+//     when there are any.
+//
+// "No work item" is one row. The rows are in the order they are printed:
+// by number, then "no work item".
+func Rows(sessions []*Session) []Row {
+	byKey := map[string][]*Sum{}
 	for _, s := range sessions {
 		for key, sum := range s.Sums {
-			if sum == nil {
-				continue
-			}
-			t := total[key]
-			if t == nil {
-				t = &Sum{Models: map[string]reader.Counts{}}
-				total[key] = t
-			}
-			t.Seconds += sum.Seconds
-			for model, counts := range sum.Models {
-				part := t.Models[model]
-				part.Add(counts)
-				t.Models[model] = part
+			if sum != nil {
+				byKey[key] = append(byKey[key], sum)
 			}
 		}
 	}
-	return total
+	keys := make([]string, 0, len(byKey))
+	for key := range byKey {
+		keys = append(keys, key)
+	}
+	sortKeys(keys)
+	rows := []Row{}
+	for _, key := range keys {
+		var number *int64
+		ids := []string{}
+		if n, ok := keyNumber(key); ok {
+			number = &n
+			for _, sum := range byKey[key] {
+				if sum.ID != "" && !slices.Contains(ids, sum.ID) {
+					ids = append(ids, sum.ID)
+				}
+			}
+			sort.Strings(ids)
+		}
+		// With one id or none, every sum of the number is one row.
+		if len(ids) < 2 {
+			row := Row{Number: number, Models: map[string]reader.Counts{}}
+			if len(ids) == 1 {
+				row.ID = ids[0]
+			}
+			for _, sum := range byKey[key] {
+				row.add(sum)
+			}
+			rows = append(rows, row)
+			continue
+		}
+		for _, id := range append(ids, "") {
+			row := Row{Number: number, ID: id, Models: map[string]reader.Counts{}}
+			some := false
+			for _, sum := range byKey[key] {
+				if sum.ID == id {
+					row.add(sum)
+					some = true
+				}
+			}
+			if some {
+				rows = append(rows, row)
+			}
+		}
+	}
+	return rows
 }
 
 // Keys gives the keys of sums in the order they are printed: the work
@@ -341,6 +433,12 @@ func Keys(sums map[string]*Sum) []string {
 	for key := range sums {
 		keys = append(keys, key)
 	}
+	sortKeys(keys)
+	return keys
+}
+
+// sortKeys puts keys of sums in the order they are printed.
+func sortKeys(keys []string) {
 	sort.Slice(keys, func(i, j int) bool {
 		a, b := keys[i], keys[j]
 		if (a == NoWorkItem) != (b == NoWorkItem) {
@@ -351,5 +449,4 @@ func Keys(sums map[string]*Sum) []string {
 		}
 		return a < b
 	})
-	return keys
 }

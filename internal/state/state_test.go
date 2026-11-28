@@ -2,6 +2,7 @@ package state
 
 import (
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -620,7 +621,7 @@ func TestWriteThenReadAndAll(t *testing.T) {
 	data, _ := os.ReadFile(d.path("s-1"))
 	if want := `{"v":1,"session_id":"s-1","unread":true,"transcript_path":"/a/t.jsonl","files":{"/a/t.jsonl":{"offset":9,"last_ids":["msg_1"]}},` +
 		`"on":[{"number":346,"id":"id-346"}],"turn":{"started_at":"2026-11-27T12:00:00Z"},"last_record_at":"2026-11-27T12:00:05Z",` +
-		`"sums":{"346":{"seconds":0,"models":{"claude-fable-5-2":{"calls":1,"input":3,"output":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0,"cache_write_unsplit":0,"fast_calls":0}}}}}` + "\n"; string(data) != want {
+		`"sums":{"346":{"id":"id-346","seconds":0,"models":{"claude-fable-5-2":{"calls":1,"input":3,"output":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0,"cache_write_unsplit":0,"fast_calls":0}}}}}` + "\n"; string(data) != want {
 		t.Fatalf("the file:\n%s\nwant:\n%s", data, want)
 	}
 
@@ -640,9 +641,15 @@ func TestWriteThenReadAndAll(t *testing.T) {
 	if want := []string{"0123.json", Key("s-2") + ".json"}; !reflect.DeepEqual(leftOut, want) {
 		t.Fatalf("left out %v, want %v", leftOut, want)
 	}
-	total := Total([]*Session{got, got})
-	if total["346"].Models[fable].Input != 6 || !reflect.DeepEqual(Keys(map[string]*Sum{"": nil, "1000": nil, "346": nil, "99": nil}), []string{"99", "346", "1000", ""}) {
-		t.Fatalf("total %+v", total["346"])
+	rows := Rows([]*Session{got, got})
+	var of346 Row
+	for _, row := range rows {
+		if row.Number != nil && *row.Number == 346 {
+			of346 = row
+		}
+	}
+	if of346.Models[fable].Input != 6 || !reflect.DeepEqual(Keys(map[string]*Sum{"": nil, "1000": nil, "346": nil, "99": nil}), []string{"99", "346", "1000", ""}) {
+		t.Fatalf("the row of 346: %+v, of %+v", of346, rows)
 	}
 }
 
@@ -898,5 +905,309 @@ func TestFileOfTheBuildBefore(t *testing.T) {
 	}
 	if !strings.Contains(string(data), `"call_at":"2026-11-27T12:00:00Z"`) {
 		t.Fatalf("the file has no call_at: %s", data)
+	}
+}
+
+// Step 11. A sum keeps its work item's id.
+
+const (
+	idA = "aaaaaaaaaaaaaaaa"
+	idB = "bbbbbbbbbbbbbbbb"
+)
+
+// A session that is on 346 with an id: after a Stop that adds seconds and
+// counts, the file's sum of 346 has that id. "No work item" never has one.
+func TestSumTakesTheIDOfItsWorkItem(t *testing.T) {
+	d, home := dirIn(t)
+	if err := d.Update("s-1", func(s *Session, _ bool) error {
+		s.Prompt(t0)
+		s.Add(reading(3))
+		s.Stop(at(20), nil, false)
+		s.SetOn([]WorkItem{{Number: 346, ID: idA}, {Number: 349}})
+		s.Prompt(at(30))
+		s.Add(reading(10))
+		s.Stop(at(90), nil, false)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := d.Load("s-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Sums["346"]; got.ID != idA || got.Seconds != 30 || got.Models[fable].Input != 5 {
+		t.Fatalf("the sum of 346: %+v", got)
+	}
+	if s.Sums["349"].ID != "" || s.Sums[NoWorkItem].ID != "" || s.Sums[NoWorkItem].Seconds != 20 {
+		t.Fatalf("349 %+v, no work item %+v", s.Sums["349"], s.Sums[NoWorkItem])
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".local", "state", "tally", "sessions", Key("s-1")+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The id is in the file, in the sum of 346 and in no other sum.
+	if got := strings.Count(string(data), `{"id":"`+idA+`","seconds":30,`); got != 1 || strings.Count(string(data), `"id"`) != 3 {
+		t.Fatalf("the file: %s", data)
+	}
+}
+
+// A sum that was made with no id takes it when `tally on` gives the work
+// item one: as a new entry of `on`, and as an entry that had none. A sum
+// that has an id keeps it, whatever `on` says.
+func TestSumTakesTheIDThatOnGets(t *testing.T) {
+	s := &Session{}
+	s.SetOn(on(346))
+	s.Prompt(t0)
+	s.Add(reading(5))
+	s.Stop(at(10), nil, false)
+	if s.Sums["346"].ID != "" {
+		t.Fatalf("a sum of a work item with no id has the id %q", s.Sums["346"].ID)
+	}
+	// The entry had no id.
+	s.SetOn([]WorkItem{{Number: 346, ID: idA}})
+	if s.On[0].ID != idA || s.Sums["346"].ID != idA {
+		t.Fatalf("on %+v, the sum %+v; want the id in both", s.On, s.Sums["346"])
+	}
+	// The entry has an id: another one changes neither.
+	s.SetOn([]WorkItem{{Number: 346, ID: idB}})
+	if s.On[0].ID != idA || s.Sums["346"].ID != idA {
+		t.Fatalf("on %+v, the sum %+v; want the first id in both", s.On, s.Sums["346"])
+	}
+	// An entry that has an id, and a sum of a file from before Step 11 with
+	// none: `on` with another id gives the sum nothing. The sum takes the
+	// entry's id at the next count.
+	s.Sums["346"].ID = ""
+	s.SetOn([]WorkItem{{Number: 346, ID: idB}})
+	if s.On[0].ID != idA || s.Sums["346"].ID != "" {
+		t.Fatalf("on %+v, the sum %+v; want the first id in `on` and none in the sum", s.On, s.Sums["346"])
+	}
+	s.Add(reading(1))
+	if s.Sums["346"].ID != idA {
+		t.Fatalf("after a count the sum has the id %q, want the one of `on`", s.Sums["346"].ID)
+	}
+	// A new entry, for a number that has a sum from before.
+	s.SetOff(nil)
+	s.Sums["349"] = &Sum{Seconds: 5}
+	s.SetOn([]WorkItem{{Number: 349, ID: idB}})
+	if s.Sums["349"].ID != idB {
+		t.Fatalf("the sum of 349 has the id %q", s.Sums["349"].ID)
+	}
+	// A new entry with another id, for a number whose sum has an id: the
+	// sum keeps the id it has.
+	s.SetOff(nil)
+	s.SetOn([]WorkItem{{Number: 349, ID: idA}})
+	if s.On[0].ID != idA || s.Sums["349"].ID != idB {
+		t.Fatalf("on %+v, the sum of 349 %+v; want the new id in `on` and the old one in the sum", s.On, s.Sums["349"])
+	}
+	// An id that is no id is taken as none.
+	s.SetOn([]WorkItem{{Number: 350, ID: "no id"}})
+	if s.On[len(s.On)-1] != (WorkItem{Number: 350}) {
+		t.Fatalf("on %+v", s.On)
+	}
+}
+
+// A sum that has an id, in a file whose `on` says another id for that
+// number: after a hook the sum has the id it had.
+func TestSumKeepsItsID(t *testing.T) {
+	d, home := dirIn(t)
+	if err := d.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".local", "state", "tally", "sessions", Key("s-1")+".json")
+	body := `{"v":1,"session_id":"s-1","files":{},"on":[{"number":346,"id":"` + idB + `"}],` +
+		`"sums":{"346":{"id":"` + idA + `","seconds":5,"models":{}}}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Update("s-1", func(s *Session, _ bool) error {
+		s.Prompt(t0)
+		s.Add(reading(7))
+		s.Stop(at(60), nil, false)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := d.Load("s-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := s.Sums["346"]; got.ID != idA || got.Seconds != 65 || got.Models[fable].Input != 7 || s.On[0].ID != idB {
+		t.Fatalf("the sum of 346: %+v, on %+v", got, s.On)
+	}
+}
+
+// A file as the first version wrote it, with sums that have no id: it is
+// read, a hook adds to it, it is written, and no error comes. Its "v" is 1.
+func TestFileOfTheFirstVersion(t *testing.T) {
+	d, home := dirIn(t)
+	if err := d.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".local", "state", "tally", "sessions", Key("s-1")+".json")
+	first := `{"v":1,"session_id":"s-1","counted_from":"2026-11-27T11:00:00Z","files":{},` +
+		`"on":[{"number":346,"id":"` + idA + `"},{"number":349,"id":""}],` +
+		`"sums":{"":{"seconds":7,"models":{}},"346":{"seconds":100,"models":{"` + fable + `":{"calls":2,"input":40,"output":0,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0,"cache_write_unsplit":0,"fast_calls":0}}},"349":{"seconds":100,"models":{}}}}` + "\n"
+	if err := os.WriteFile(path, []byte(first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := d.Load("s-1"); err != nil || s.Sums["346"].ID != "" || s.Sums["346"].Models[fable].Input != 40 {
+		t.Fatalf("the first version's file: %+v, %v", s, err)
+	}
+	if err := d.Update("s-1", func(s *Session, isNew bool) error {
+		if isNew {
+			t.Fatal("the file was not read")
+		}
+		s.Prompt(t0)
+		s.Add(reading(10))
+		s.Stop(at(60), nil, false)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := d.Load("s-1")
+	if err != nil || s.V != 1 {
+		t.Fatalf("after the hook: %+v, %v", s, err)
+	}
+	if got := s.Sums["346"]; got.ID != idA || got.Seconds != 130 || got.Models[fable].Input != 45 || got.Models[fable].Calls != 3 {
+		t.Fatalf("the sum of 346: %+v", got)
+	}
+	if got := s.Sums["349"]; got.ID != "" || got.Seconds != 130 || s.Sums[NoWorkItem].Seconds != 7 {
+		t.Fatalf("the sum of 349: %+v, no work item: %+v", got, s.Sums[NoWorkItem])
+	}
+}
+
+// What an id is: 1 to 64 characters, each a digit, a letter, `-` or `_`.
+// A file that holds another text as an id, in `on` or in `sums`, is read
+// with that id empty, and is no error. A key of the sums that is no work
+// item's number makes the file no session file.
+func TestWhatAnIDIs(t *testing.T) {
+	long := strings.Repeat("a", 64)
+	for id, want := range map[string]bool{
+		"9f3c1a20e06c6189": true, "id-346": true, "A_b-9": true, "a": true, long: true,
+		"": false, long + "a": false, "id 346": false, "id\x07346": false, "id\n": false, "\u00e9": false, "a.b": false, "a/b": false,
+	} {
+		if ValidID(id) != want {
+			t.Errorf("ValidID(%q) is %v", id, !want)
+		}
+	}
+	d, home := dirIn(t)
+	if err := d.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".local", "state", "tally", "sessions", Key("s-1")+".json")
+	body := `{"v":1,"session_id":"s-1","files":{},` +
+		`"on":[{"number":1,"id":"` + long + `a"},{"number":2,"id":"id 2"},{"number":3,"id":"id\u00073"},{"number":4,"id":"` + long + `"}],` +
+		`"sums":{"":{"id":"` + idA + `","seconds":1,"models":{}},"1":{"id":"` + long + `a","seconds":1,"models":{}},` +
+		`"2":{"id":"id 2","seconds":1,"models":{}},"3":{"id":"id\u00073","seconds":1,"models":{}},"4":{"id":"` + long + `","seconds":1,"models":{}}}}`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := d.Load("s-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"", "", "", long} {
+		if s.On[i].ID != want || s.Sums[sumKey(int64(i+1))].ID != want {
+			t.Errorf("work item %d: on has the id %q and the sum %q, want %q", i+1, s.On[i].ID, s.Sums[sumKey(int64(i+1))].ID, want)
+		}
+	}
+	if s.Sums[NoWorkItem].ID != "" {
+		t.Errorf("no work item has the id %q", s.Sums[NoWorkItem].ID)
+	}
+	for _, key := range []string{"abc", "0", "-3", "0346", "+346", " 346", "3.0", "99999999999999999999"} {
+		bad := `{"v":1,"session_id":"s-1","files":{},"on":[],"sums":{"` + key + `":{"seconds":1,"models":{}}}}`
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Load("s-1"); !errors.Is(err, ErrNotASession) {
+			t.Errorf("a file with a sum under the key %q: %v", key, err)
+		}
+	}
+	// An entry of `on` whose number is not over 0 does the same.
+	for _, number := range []string{"0", "-346"} {
+		bad := `{"v":1,"session_id":"s-1","files":{},"on":[{"number":346,"id":""},{"number":` + number + `,"id":""}],"sums":{}}`
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := d.Load("s-1"); !errors.Is(err, ErrNotASession) {
+			t.Errorf("a file that is on the number %s: %v", number, err)
+		}
+	}
+	// And such a file is never written over.
+	if err := d.Update("s-1", func(*Session, bool) error { return nil }); !errors.Is(err, ErrNotASession) {
+		t.Errorf("an update of that file: %v", err)
+	}
+}
+
+// Rows adds by number and by id.
+func TestRows(t *testing.T) {
+	sum := func(id string, seconds, input int64) *Sum {
+		return &Sum{ID: id, Seconds: seconds, Models: map[string]reader.Counts{fable: {Calls: 1, Input: input}}}
+	}
+	file := func(key string, sums ...*Sum) []*Session {
+		var sessions []*Session
+		for _, s := range sums {
+			sessions = append(sessions, &Session{Sums: map[string]*Sum{key: s, "": sum("", 1, 1), "99": nil}})
+		}
+		return sessions
+	}
+	type row struct {
+		number, id     string
+		seconds, input int64
+	}
+	shorter, longer := idA[:8]+"1", idA[:8]+"2"
+	for name, c := range map[string]struct {
+		sessions []*Session
+		want     []row
+	}{
+		"no session":                  {nil, []row{}},
+		"a: the same id in both":      {file("346", sum(idA, 60, 5), sum(idA, 30, 2)), []row{{"346", idA, 90, 7}, {"", "", 2, 2}}},
+		"no id at all":                {file("346", sum("", 60, 5), sum("", 30, 2)), []row{{"346", "", 90, 7}, {"", "", 2, 2}}},
+		"b: two ids":                  {file("346", sum(idB, 60, 5), sum(idA, 30, 2)), []row{{"346", idA, 30, 2}, {"346", idB, 60, 5}, {"", "", 2, 2}}},
+		"c: one id and one with none": {file("346", sum("", 60, 5), sum(idA, 30, 2)), []row{{"346", idA, 90, 7}, {"", "", 2, 2}}},
+		"d: two ids and one with none": {file("346", sum("", 60, 5), sum(idB, 30, 2), sum(idA, 10, 1), sum(idB, 1, 1), sum("", 2, 2)),
+			[]row{{"346", idA, 10, 1}, {"346", idB, 31, 3}, {"346", "", 62, 7}, {"", "", 5, 5}}},
+		"e: two ids with one beginning": {file("346", sum(longer, 60, 5), sum(shorter, 30, 2)), []row{{"346", shorter, 30, 2}, {"346", longer, 60, 5}, {"", "", 2, 2}}},
+		"the order of the numbers": {append(append(file("1000", sum(idA, 1, 1)), file("99", sum(idB, 2, 2))...), file("346", sum("", 3, 3))...),
+			[]row{{"99", idB, 2, 2}, {"346", "", 3, 3}, {"1000", idA, 1, 1}, {"", "", 3, 3}}},
+	} {
+		rows := Rows(c.sessions)
+		got := []row{}
+		var seconds, input, calls int64
+		for _, r := range rows {
+			number := ""
+			if r.Number != nil {
+				number = sumKey(*r.Number)
+			}
+			got = append(got, row{number, r.ID, r.Seconds, r.Models[fable].Input})
+			seconds, input, calls = seconds+r.Seconds, input+r.Models[fable].Input, calls+r.Models[fable].Calls
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: rows %+v, want %+v", name, got, c.want)
+		}
+		// The rows hold what the sums hold: no second and no count more or less.
+		var wantSeconds, wantInput, wantCalls int64
+		for _, s := range c.sessions {
+			for _, sum := range s.Sums {
+				if sum != nil {
+					wantSeconds, wantInput, wantCalls = wantSeconds+sum.Seconds, wantInput+sum.Models[fable].Input, wantCalls+sum.Models[fable].Calls
+				}
+			}
+		}
+		if seconds != wantSeconds || input != wantInput || calls != wantCalls {
+			t.Errorf("%s: the rows add up to %d seconds, input %d, %d calls; the sums to %d, %d, %d", name, seconds, input, calls, wantSeconds, wantInput, wantCalls)
+		}
+	}
+}
+
+// A row's seconds stop at the largest number, as a count does: they never
+// wrap to a negative one.
+func TestRowSecondsDoNotWrap(t *testing.T) {
+	sessions := []*Session{
+		{Sums: map[string]*Sum{"346": {ID: idA, Seconds: math.MaxInt64 - 5}}},
+		{Sums: map[string]*Sum{"346": {ID: idA, Seconds: 60}}},
+	}
+	if rows := Rows(sessions); len(rows) != 1 || rows[0].Seconds != math.MaxInt64 {
+		t.Fatalf("rows %+v, want one row with the largest number of seconds", rows)
 	}
 }
