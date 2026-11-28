@@ -1,0 +1,161 @@
+package main
+
+import (
+	"encoding/json/jsontext"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"unicode/utf8"
+
+	"github.com/appshapes/tally/internal/state"
+)
+
+// maxHookInputBytes caps what a hook reads from stdin. The input of a
+// prompt's hook holds the whole prompt.
+const maxHookInputBytes = 8 << 20
+
+// The events, in Claude Code's own spelling.
+const (
+	eventSessionStart     = "SessionStart"
+	eventUserPromptSubmit = "UserPromptSubmit"
+	eventStop             = "Stop"
+	eventSubagentStop     = "SubagentStop"
+	eventSessionEnd       = "SessionEnd"
+)
+
+// hookInput is what a hook reads of its input. The decoder passes over
+// every other member.
+// Each member is kept as it is written and decoded apart, so that a member
+// of a shape the hook does not know does not lose the hook, and so that a
+// text that is no valid UTF-8 is seen as it is.
+type hookInput struct {
+	SessionID      jsontext.Value `json:"session_id"`
+	TranscriptPath jsontext.Value `json:"transcript_path"`
+	// Source is a SessionStart's: startup, resume, clear or compact.
+	Source jsontext.Value `json:"source"`
+	// BackgroundTasks is a Stop's.
+	BackgroundTasks jsontext.Value `json:"background_tasks"`
+}
+
+// lenientInput is how a hook's input is decoded: a text that is no valid
+// UTF-8 elsewhere in it, such as in the prompt, does not lose the hook.
+var lenientInput = json.JoinOptions(jsontext.AllowInvalidUTF8(true), jsontext.AllowDuplicateNames(true))
+
+// text gives a member that is a JSON string of valid UTF-8. ok is false
+// for any other member: such a text could not be written into the
+// session file and read back.
+func text(v jsontext.Value) (s string, ok bool) {
+	if len(v) == 0 || v.Kind() != '"' || !utf8.Valid(v) || json.Unmarshal(v, &s) != nil {
+		return "", false
+	}
+	return s, true
+}
+
+// backgroundTasks gives the tasks of a Stop's input. A member, or one
+// task, of a shape the hook does not know is passed over.
+func backgroundTasks(v jsontext.Value) []state.Task {
+	var raw []jsontext.Value
+	if len(v) == 0 || json.Unmarshal(v, &raw, lenientInput) != nil {
+		return nil
+	}
+	var tasks []state.Task
+	for _, one := range raw {
+		var task state.Task
+		if json.Unmarshal(one, &task, lenientInput) == nil {
+			tasks = append(tasks, task)
+		}
+	}
+	return tasks
+}
+
+// hook is `tally hook <event>`: what Claude Code runs at each of the five
+// events. It reads the hook's JSON from stdin, reads the transcript, and
+// applies the event's turn rule, all under the session's lock.
+//
+// A hook's stdout is the harness's: nothing is printed there. A hook never
+// fails a turn: it always exits 0. On an error it writes one line to
+// stderr and changes nothing, so the next event counts what this one
+// could not.
+func (a app) hook(words []string) (code int) {
+	event := ""
+	if len(words) == 1 {
+		event = words[0]
+	}
+	// A fault in Tally is one line too, never a failed turn.
+	defer func() {
+		if recover() != nil {
+			fmt.Fprintf(a.stderr, "tally: hook %s: a fault in Tally; nothing was changed\n", event)
+			code = exitOK
+		}
+	}()
+	if err := a.runHook(event); err != nil {
+		fmt.Fprintf(a.stderr, "tally: hook %s: %v\n", event, err)
+	}
+	return exitOK
+}
+
+func (a app) runHook(event string) error {
+	switch event {
+	case eventSessionStart, eventUserPromptSubmit, eventStop, eventSubagentStop, eventSessionEnd:
+	default:
+		return errors.New("it is none of the five events")
+	}
+	data, err := io.ReadAll(io.LimitReader(a.stdin, maxHookInputBytes+1))
+	if err != nil {
+		return errors.New("the input cannot be read")
+	}
+	if len(data) > maxHookInputBytes {
+		return errors.New("the input is over its cap")
+	}
+	var in hookInput
+	if err := json.Unmarshal(data, &in, lenientInput); err != nil {
+		return errors.New("the input is no JSON")
+	}
+	sessionID, okID := text(in.SessionID)
+	transcript, okPath := text(in.TranscriptPath)
+	if !okID || !okPath || sessionID == "" || transcript == "" {
+		return errors.New("the input has no session_id or no transcript_path that is a text")
+	}
+	source, _ := text(in.Source)
+	tasks := backgroundTasks(in.BackgroundTasks)
+	dir, err := state.In(a.env("HOME"))
+	if err != nil {
+		return err
+	}
+	var leftOut []string
+	err = dir.Update(sessionID, func(s *state.Session, isNew bool) error {
+		if isNew {
+			// A session with no file has no reading yet: what it spent
+			// before now is no work item's.
+			leftOut = s.Baseline(transcript)
+		} else {
+			var err error
+			if leftOut, err = s.Read(transcript); err != nil {
+				return err
+			}
+		}
+		now := a.now()
+		switch event {
+		case eventSessionStart:
+			// Only a new process closes a turn that was left open. A
+			// compaction can come in the middle of a turn that goes on,
+			// and its Stop must still find the turn.
+			if source == "startup" || source == "resume" {
+				s.Start(now)
+			}
+		case eventUserPromptSubmit:
+			s.Prompt(now)
+		case eventStop:
+			s.Stop(now, tasks)
+		case eventSessionEnd:
+			s.End(now)
+		}
+		return nil
+	})
+	for _, path := range leftOut {
+		fmt.Fprintf(a.stderr, "tally: hook %s: left out %q: it cannot be read\n", event, filepath.Base(path))
+	}
+	return err
+}

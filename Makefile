@@ -33,6 +33,11 @@ check: ## The gate: the rule files, the plan and the decisions are in place, eve
 build: ## Build the command: bin/tally
 	go build -o bin/tally ./cmd/tally
 
+.PHONY: plugin-dev
+plugin-dev: ## Build plugin/bin/tally and start Claude Code with the plugin of this checkout
+	go build -o plugin/bin/tally ./cmd/tally
+	claude --plugin-dir plugin
+
 # ========== Commit chain ==========
 
 .PHONY: pull

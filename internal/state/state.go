@@ -54,7 +54,8 @@ var (
 	// Tally's directories, or a symbolic link in the place of a file.
 	ErrNotPrivate = errors.New("a symbolic link or a file is in the place of Tally's own")
 	// ErrNotASession: the file is no session file of this build: no JSON,
-	// another "v", another session than its name, or over the cap.
+	// another "v", another session than its name, a negative number in
+	// its sums, or over the cap.
 	ErrNotASession = errors.New("not a session file of this version")
 	// ErrLocked: another process held the session's lock for LockWait.
 	ErrLocked = errors.New("timed out waiting for the session's lock")
@@ -68,12 +69,10 @@ type WorkItem struct {
 	ID string `json:"id"`
 }
 
-// Turn is the open turn of a session.
+// Turn is the open turn of a session. A file of an earlier build can have
+// a member `waiting` here; it is passed over.
 type Turn struct {
 	StartedAt time.Time `json:"started_at"`
-	// Waiting is true after a Stop that came while a subagent still worked:
-	// the session never stopped working, so the turn stays open.
-	Waiting bool `json:"waiting"`
 }
 
 // Sum is what a session added to one work item.
@@ -285,6 +284,20 @@ func readSession(path string) (*Session, error) {
 	var s Session
 	if err := json.Unmarshal(data, &s); err != nil || s.V != Version || s.SessionID == "" {
 		return nil, ErrNotASession
+	}
+	for _, sum := range s.Sums {
+		if sum == nil {
+			continue
+		}
+		if sum.Seconds < 0 {
+			return nil, ErrNotASession
+		}
+		for _, c := range sum.Models {
+			if c.Calls < 0 || c.Input < 0 || c.Output < 0 || c.CacheRead < 0 || c.CacheWrite5m < 0 ||
+				c.CacheWrite1h < 0 || c.CacheWriteUnsplit < 0 || c.FastCalls < 0 {
+				return nil, ErrNotASession
+			}
+		}
 	}
 	return &s, nil
 }

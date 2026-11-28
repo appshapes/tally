@@ -1,0 +1,10 @@
+{
+  "description": "Tally reads at each of these five events, and at no other time. No hook is async.",
+  "hooks": {
+    "SessionStart":     [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/tally", "args": ["hook", "SessionStart"], "timeout": 10}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/tally", "args": ["hook", "UserPromptSubmit"], "timeout": 10}]}],
+    "Stop":             [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/tally", "args": ["hook", "Stop"], "timeout": 10}]}],
+    "SubagentStop":     [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/tally", "args": ["hook", "SubagentStop"], "timeout": 10}]}],
+    "SessionEnd":       [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/tally", "args": ["hook", "SessionEnd"], "timeout": 10}]}]
+  }
+}

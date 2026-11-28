@@ -4,6 +4,7 @@ import (
 	"sort"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"github.com/appshapes/tally/internal/reader"
 )
@@ -20,10 +21,20 @@ func second(t time.Time) time.Time { return t.UTC().Truncate(time.Second) }
 // transcript's path, sets each file's offset to the file's size, and
 // removes the unread mark. What the session spent before is no work
 // item's.
-func (s *Session) Baseline(transcript string) {
+//
+// The baseline needs the listing of the subagents folder. When the folder
+// cannot be listed, the session is marked unread, so that the next hook
+// tries again, and the folder's path is given.
+func (s *Session) Baseline(transcript string) (leftOut []string) {
 	s.TranscriptPath = transcript
-	s.Files = reader.Ends(transcript)
+	files, folder, ok := reader.Ends(transcript)
+	if !ok {
+		s.Unread = true
+		return []string{folder}
+	}
+	s.Files = files
 	s.Unread = false
+	return nil
 }
 
 // Read is the reading of a hook. It saves the transcript's path, reads
@@ -32,9 +43,11 @@ func (s *Session) Baseline(transcript string) {
 // baseline, and counts nothing. It gives the subagent files that were
 // left out. On an error the session is as it was.
 func (s *Session) Read(transcript string) (leftOut []string, err error) {
+	if !utf8.ValidString(transcript) {
+		return nil, reader.ErrPath
+	}
 	if s.Unread {
-		s.Baseline(transcript)
-		return nil, nil
+		return s.Baseline(transcript), nil
 	}
 	res, err := reader.Read(transcript, s.Files)
 	if err != nil {
@@ -66,20 +79,38 @@ func (s *Session) Add(res reader.Result) {
 	}
 }
 
-// Prompt is the turn rule of a prompt, after the reading. With no turn
-// open it opens one. With a turn open that waits for a subagent it leaves
-// the turn open: the session never stopped working. With a turn open that
-// does not wait, no Stop came, so the turn was interrupted: it is closed
-// at the newest time read, and a new one is opened.
+// An open turn is closed at now only by a Stop or by the session's end. A
+// prompt and a session's start close it at the newest record that was
+// read, because nothing else says how long the session went on working.
+
+// Prompt is the turn rule of a prompt, after the reading. A turn is open
+// at a prompt when no Stop closed it: the user interrupted it, or a
+// subagent still worked at its Stop. It is closed at the newest time read,
+// never at now. Then a new turn is opened at now.
 func (s *Session) Prompt(now time.Time) {
-	switch {
-	case s.Turn == nil:
-	case s.Turn.Waiting:
-		return
-	default:
-		s.closeTurn(s.LastRecordAt)
+	if s.Turn != nil {
+		s.closeTurn(s.lastRecord(now))
 	}
 	s.Turn = &Turn{StartedAt: second(now)}
+}
+
+// lastRecord gives the newest time read, and now when a record's time is
+// after now: a clock that was wrong must not add time that did not pass.
+func (s *Session) lastRecord(now time.Time) time.Time {
+	if s.LastRecordAt.After(now) {
+		return now
+	}
+	return s.LastRecordAt
+}
+
+// Start is the turn rule of a session's start, after the reading, for a
+// session that has a reading. A turn that is open then was left by a
+// process that ended with no SessionEnd: it is closed at the newest time
+// read, never at now, so a turn left open a day ago adds no day.
+func (s *Session) Start(now time.Time) {
+	if s.Turn != nil {
+		s.closeTurn(s.lastRecord(now))
+	}
 }
 
 // Task is one background task that a Stop names.
@@ -91,16 +122,15 @@ type Task struct {
 }
 
 // Stop is the turn rule of a Stop, after the reading. When a subagent
-// still runs, the turn stays open and waits. Otherwise the turn is closed
-// at now. A running shell task does not keep a turn open: a server left
-// running in the background is not work.
+// still runs, the turn stays open. Otherwise the turn is closed at now. A
+// running shell task does not keep a turn open: a server left running in
+// the background is not work.
 func (s *Session) Stop(now time.Time, background []Task) {
 	if s.Turn == nil {
 		return
 	}
 	for _, task := range background {
 		if task.Type == "subagent" && task.Status == "running" {
-			s.Turn.Waiting = true
 			return
 		}
 	}
@@ -116,14 +146,13 @@ func (s *Session) End(now time.Time) {
 
 // Settle is what `on` and `off` do before they change the set: the
 // seconds of an open turn so far go to the work items the session is on
-// now, and the turn starts again at now. Whether it waits is not changed.
+// now, and the turn starts again at now.
 func (s *Session) Settle(now time.Time) {
 	if s.Turn == nil {
 		return
 	}
-	waiting := s.Turn.Waiting
 	s.closeTurn(now)
-	s.Turn = &Turn{StartedAt: second(now), Waiting: waiting}
+	s.Turn = &Turn{StartedAt: second(now)}
 }
 
 // SetOn adds work items to the set. One that is on already keeps its

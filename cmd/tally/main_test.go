@@ -67,6 +67,8 @@ type world struct {
 	home string
 	env  map[string]string
 	now  time.Time
+	// stdin is what the next command reads: a hook's input.
+	stdin string
 }
 
 func newWorld(t *testing.T) *world {
@@ -100,7 +102,7 @@ func (w *world) withBrigade() *world {
 func (w *world) tally(args ...string) (code int, stdout, stderr string) {
 	w.t.Helper()
 	var out, errOut bytes.Buffer
-	code = run(args, func(name string) string { return w.env[name] }, &out, &errOut, func() time.Time { return w.now })
+	code = run(args, func(name string) string { return w.env[name] }, strings.NewReader(w.stdin), &out, &errOut, func() time.Time { return w.now })
 	return code, out.String(), errOut.String()
 }
 
@@ -480,7 +482,7 @@ func TestUsageErrors(t *testing.T) {
 	w := newWorld(t)
 	for _, args := range [][]string{
 		{"on"}, {"on", "abc"}, {"on", "0"}, {"on", "-3"}, {"on", "+3"}, {"on", "3.5"}, {"on", "346", "--json"},
-		{"off", "abc"}, {"off", "--json"}, {"report", "1", "2"}, {"report", "abc"}, {"status"}, {"hook", "Stop"},
+		{"off", "abc"}, {"off", "--json"}, {"report", "1", "2"}, {"report", "abc"}, {"status"},
 		{"--help"}, {"346"},
 	} {
 		code, stdout, stderr := w.tally(args...)

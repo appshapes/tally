@@ -6,6 +6,8 @@
 //	tally                   what this session works on, and what it has added to each
 //	tally report            every work item this machine has added to: time and tokens
 //
+// It is also the program the plugin's hooks run, as `tally hook <event>`.
+//
 // The plan (.context/plans/tally-plan.md, section 4) has the rules.
 package main
 
@@ -56,19 +58,23 @@ var brigadeWait = 10 * time.Second
 var brigadeEnvironment = []string{"HOME", "PATH", "CLAUDE_PID", "CLAUDE_CONFIG_DIR"}
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr, time.Now))
+	os.Exit(run(os.Args[1:], os.Getenv, os.Stdin, os.Stdout, os.Stderr, time.Now))
 }
 
 // app is one run of the command.
 type app struct {
 	env    func(string) string
+	stdin  io.Reader
 	stdout io.Writer
 	stderr io.Writer
 	now    func() time.Time
 }
 
-func run(args []string, env func(string) string, stdout, stderr io.Writer, now func() time.Time) int {
-	a := app{env: env, stdout: stdout, stderr: stderr, now: now}
+func run(args []string, env func(string) string, stdin io.Reader, stdout, stderr io.Writer, now func() time.Time) int {
+	a := app{env: env, stdin: stdin, stdout: stdout, stderr: stderr, now: now}
+	if len(args) > 0 && args[0] == "hook" {
+		return a.hook(args[1:])
+	}
 	asJSON := false
 	var words []string
 	for _, arg := range args {
@@ -203,7 +209,7 @@ func (a app) change(id string, dir state.Dir, set func(*state.Session)) int {
 
 func (a app) sayLeftOut(paths []string) {
 	for _, path := range paths {
-		fmt.Fprintf(a.stderr, "tally: left out %s: it cannot be read\n", filepath.Base(path))
+		fmt.Fprintf(a.stderr, "tally: left out %q: it cannot be read\n", filepath.Base(path))
 	}
 }
 

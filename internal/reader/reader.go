@@ -32,6 +32,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // MaxLineBytes caps one line, newline excluded. A longer line is skipped
@@ -71,6 +72,9 @@ var (
 	ErrNotRegular = errors.New("transcript is not a regular file")
 	// ErrUnreadable: a file or the subagents folder could not be read.
 	ErrUnreadable = errors.New("a session file cannot be read")
+	// ErrPath: the transcript's path is no valid UTF-8, so it cannot be
+	// written into a session file and read back.
+	ErrPath = errors.New("the transcript's path is no valid UTF-8")
 )
 
 // lenient is how a line is decoded: invalid UTF-8 and a lone surrogate
@@ -152,6 +156,9 @@ type Result struct {
 // the next read counts what this one could not. A subagent file that
 // cannot be used is left out and named in the result; the rest is counted.
 func Read(transcript string, saved map[string]FileState) (Result, error) {
+	if !utf8.ValidString(transcript) {
+		return Result{}, ErrPath
+	}
 	res := Result{Models: map[string]Counts{}, Files: make(map[string]FileState, len(saved)+1)}
 	for path, st := range saved {
 		res.Files[path] = FileState{Offset: st.Offset, LastIDs: append([]string(nil), st.LastIDs...)}
@@ -169,7 +176,11 @@ func Read(transcript string, saved map[string]FileState) (Result, error) {
 		res.LeftOut = append(res.LeftOut, folder)
 	}
 	for _, path := range subagents {
-		if err := res.readFile(path); err != nil {
+		// A name that is no valid UTF-8 cannot be written into a session
+		// file and read back: such a file is left out.
+		if !utf8.ValidString(path) {
+			res.LeftOut = append(res.LeftOut, path)
+		} else if err := res.readFile(path); err != nil {
 			res.LeftOut = append(res.LeftOut, path)
 		}
 	}
@@ -178,17 +189,24 @@ func Read(transcript string, saved map[string]FileState) (Result, error) {
 
 // Ends gives a state at the end of the transcript and of each subagent
 // file beside it: what a later Read counts is only what is written after
-// now. A file that is not there, and one that is no regular file, has no
-// state.
-func Ends(transcript string) map[string]FileState {
-	files := map[string]FileState{}
-	subagents, _, _ := subagentFiles(transcript)
+// now. A file that is not there, and one that Read would leave out, has
+// no state.
+//
+// It needs the listing of the subagents folder. When the folder cannot be
+// listed, ok is false and folder is its path: with no end for its files, a
+// later Read would count them from their start.
+func Ends(transcript string) (files map[string]FileState, folder string, ok bool) {
+	subagents, folder, err := subagentFiles(transcript)
+	if err != nil {
+		return nil, folder, false
+	}
+	files = map[string]FileState{}
 	for _, path := range append([]string{transcript}, subagents...) {
-		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() {
+		if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && utf8.ValidString(path) {
 			files[path] = FileState{Offset: fi.Size()}
 		}
 	}
-	return files
+	return files, "", true
 }
 
 // subagentFiles lists the subagent files of a transcript by their names,

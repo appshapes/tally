@@ -78,11 +78,24 @@ A task in `background_tasks` has the members `id`, `type`, `status` and `descrip
 5. **A hook takes the session's id from its input; a command takes it from `CLAUDE_CODE_SESSION_ID`.**
 6. **A hook never calls `brigade`**: it is not on a hook's PATH.
 
+## Measured in step 3, in a terminal session
+
+Added on 2026-11-27 with step 3 of the plan: one terminal session of Claude Code 2.1.332 on macOS, started by
+`scripts/experiments/step-3-live-checks/manual.sh` with Tally's plugin and this experiment's logging plugin,
+and driven by a person. The same session shows all three points.
+
+| Point | What was seen |
+| --- | --- |
+| The Esc key in a turn | Two turns were interrupted with Esc. No `Stop` fired for either, and no other hook of the turn: the next event of the session was the `UserPromptSubmit` of the next prompt. Tally closed each of the two turns at that prompt, at the newest record read. |
+| `/clear` | `SessionEnd` with `reason` `clear` for the session's id, and one second later `SessionStart` with `source` `clear`, a **new** `session_id` and a new transcript. In each hook after it, `CLAUDE_CODE_SESSION_ID` equals the new id. The input of that `SessionStart` has `cwd`, `hook_event_name`, `scratchpad_dir`, `session_id`, `source` and `transcript_path`: no member names the session before. So Tally's file for the old id is closed by its `SessionEnd`, and the new id starts with nothing on. |
+| `/compact` between two turns | No `SessionEnd` and no `Stop`. `SessionStart` with `source` `compact`, the same `session_id` and the same transcript. A compaction that Claude Code starts by itself in the middle of a turn was not made. |
+| `SubagentStop` with no subagent | Four `SubagentStop` events came with an empty `agent_type` and an `agent_transcript_path` that names no file: about one second after two of the three `Stop` events, six seconds after an interrupted prompt, and one second before the compaction's `SessionStart`. They are Claude Code's own calls. A reading at one of them finds what is new in the transcript and nothing else. |
+| A session's end | The records Claude Code appends when a session ends (`last-prompt`, `mode`, `file-history-snapshot`, `cost-state`) carry no `timestamp`, in three of three transcripts. So `last_record_at` is not moved by a session's end. |
+
 ## Not measured
 
-- The Esc key in a terminal session, and `/clear`. Both need a person at the keyboard. The design does not
-  depend on either answer: a turn with no `Stop` is closed at the next prompt or at the session's end, and a
-  new session id starts with nothing on.
+- A compaction in the middle of a turn. The hook rule for it is from the documentation and from the
+  `/compact` above: a `SessionStart` whose source is not `startup` or `resume` only reads.
 - A long turn with many tools in a terminal session: the lag at `Stop` was measured on short headless turns.
 - Linux, and any Claude Code but 2.1.332.
 

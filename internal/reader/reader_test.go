@@ -588,11 +588,15 @@ func TestSubagentsFolderThatCannotBeListedIsLeftOut(t *testing.T) {
 	}
 }
 
-// Ends gives each file's size as its offset, and no id.
+// Ends gives each file's size as its offset, and no id. It needs the
+// listing of the subagents folder.
 func TestEndsIsEachFilesSize(t *testing.T) {
 	path := filepath.Join("testdata", "with-subagents.jsonl")
 	dir := filepath.Join("testdata", "with-subagents", "subagents")
-	ends := Ends(path)
+	ends, _, ok := Ends(path)
+	if !ok {
+		t.Fatal("the folder was not listed")
+	}
 	for _, p := range []string{path, filepath.Join(dir, "agent-a1.jsonl"), filepath.Join(dir, "agent-b2.jsonl")} {
 		if got, want := ends[p], (FileState{Offset: size(t, p)}); !reflect.DeepEqual(got, want) {
 			t.Fatalf("%s: %+v, want %+v", p, got, want)
@@ -603,7 +607,52 @@ func TestEndsIsEachFilesSize(t *testing.T) {
 	}
 	// A read from the ends counts nothing.
 	wantModels(t, read(t, path, ends), map[string]Counts{})
-	if got := Ends(filepath.Join(t.TempDir(), "none.jsonl")); len(got) != 0 {
-		t.Fatalf("a transcript that is not there: %v", got)
+	if got, _, ok := Ends(filepath.Join(t.TempDir(), "none.jsonl")); !ok || len(got) != 0 {
+		t.Fatalf("a transcript that is not there: %v, %v", got, ok)
+	}
+
+	// A folder that cannot be listed: no ends, and the folder's path.
+	if os.Geteuid() == 0 {
+		return
+	}
+	tmp := t.TempDir()
+	sub := filepath.Join(tmp, "t", "subagents")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(tmp, "t.jsonl"), call("msg_a", fable))
+	if err := os.Chmod(sub, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(sub, 0o700) })
+	if got, folder, ok := Ends(filepath.Join(tmp, "t.jsonl")); ok || got != nil || folder != sub {
+		t.Fatalf("a folder that cannot be listed: %v, %q, %v", got, folder, ok)
+	}
+}
+
+// A subagent file whose name is no valid UTF-8 is left out and named, and
+// a transcript with such a path is an error of the reading.
+func TestPathThatIsNoValidUTF8(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Read(filepath.Join(dir, "t\xff.jsonl"), nil); !errors.Is(err, ErrPath) {
+		t.Fatalf("a transcript with such a path: %v", err)
+	}
+	path := filepath.Join(dir, "t.jsonl")
+	write(t, path, call("msg_a", fable))
+	sub := filepath.Join(dir, "t", "subagents")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(sub, "agent-\xff.jsonl")
+	if err := os.WriteFile(bad, []byte(call("msg_s", haiku)), 0o600); err != nil {
+		t.Skip("this file system takes no name that is no valid UTF-8")
+	}
+	res := read(t, path, nil)
+	wantModels(t, res, map[string]Counts{fable: one(1)})
+	if want := []string{bad}; !reflect.DeepEqual(res.LeftOut, want) || len(res.Files) != 1 {
+		t.Fatalf("left out %q, files %v", res.LeftOut, res.Files)
+	}
+	if ends, _, ok := Ends(path); !ok || len(ends) != 1 {
+		t.Fatalf("ends %v, %v", ends, ok)
 	}
 }
