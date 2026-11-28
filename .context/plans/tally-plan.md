@@ -636,6 +636,46 @@ Settled at the review of Step 11 on 2026-11-28:
     has no id, and the one sign is the line on stderr at `tally on`. It is the limit of point 33, and the
     README says so when Tally is released (step 5).
 
+Settled on 2026-11-28 for step 13, with the owner's rulings on work item 540 (his "C", and the sentence of
+`invariants.md`: section 8, point 6):
+
+43. **The board's counts in `--by roadmap` and `--by tag`.** They are the board's own numbers, for all
+    members, and not this machine's: the report says so, and never adds the two kinds together.
+    - **Where they come from.** The three answers of point 34, and one member more of each entry of
+      `result.items`: `created_at`, a time as RFC 3339 text. No call more, and nothing of Brigade changes.
+    - **What is counted**, for a set of work items: how many there are, how many are open (they are in
+      the first answer), how many are closed (in the second), and how many were created in the last 30
+      days: `created_at` is not more than 30 times 24 hours before the command's clock. A `created_at`
+      that is no such time counts in the first three and not in the fourth. The number 30 is fixed: no
+      option.
+    - **Which sets.** For a roadmap item: the work items under it, and never the roadmap item itself. For
+      a tag: the work items that have it. For `under no roadmap item`: the work items under none. For
+      `no tag`: the work items with no tag.
+    - **Every roadmap item and every tag of the board gets a block**, also one that no row is in. By
+      roadmap item: all of the roadmap, in its order; then, by number, the roadmap numbers that a work
+      item names and the third answer does not have; then `under no roadmap item`, when the board has
+      such a work item or the block has a row. By tag: every tag of the board, in the order of the names;
+      then `no tag`, by the same rule. `roadmap items`, `not on this board` and `no work item` are as in
+      point 34 and have no counts.
+    - **The lines.** After the report's first line comes one line more:
+      `time and tokens are this machine's; the lines "on the board" count the board's work items, for all members`.
+      A block's header is as in point 34 when it has a row, and `roadmap 344 "Usage": nothing counted` or
+      `tag brigade: nothing counted` when it has none; such a block has no model lines and no rows. Right
+      after the header of a block that has counts comes
+
+      ```text
+        on the board: 12 work items, 5 open, 7 closed, 3 created in the last 30 days
+      ```
+
+      with `1 work item` for one.
+    - **`--json`.** A group that has counts gets
+      `"on_board": {"work_items": 12, "open": 5, "closed": 7, "created_last_30_days": 3}`; the other
+      groups have no such member. A group with no row has `"seconds": 0`, `"models": {}` and
+      `"rows": []`.
+    - **With no board** nothing changes: the plain report and the one line, as in point 34.
+    - **Not in it**, by the proposal the owner ruled on: the days a work item was in each list, and the
+      date it was closed. Brigade gives them only as sentences, and Tally reads no fact out of a sentence.
+
 ### The commands
 
 - `tally on <number>...`: adds each number to `on`. If `brigade` is on PATH, it first runs
@@ -1029,6 +1069,59 @@ files and writes down each call and its environment.
 than five seconds together on the real board; or anything asks for a change in Brigade, of any size: the
 owner's words are "if there are Brigade changes then pause and discuss".
 
+### Step 13. The board's counts in the report (work item 540, the owner's "C")
+
+Not before Step 12 is reviewed.
+
+**Do.** Point 43 of section 4, in `cmd/tally`. In the same commit:
+- In `docs/agent/repository/invariants.md`, under "It measures; the model does not estimate.", the sentence
+  "Every count comes from the harness's own records." becomes these two, word for word: "Every count of time
+  and tokens comes from the harness's own records. A report may also show how many work items the board has,
+  taken from `brigade` as released and marked as the board's." No other word of that file changes.
+- A decision record with the next free number: that a report shows the board's counts; the owner's two
+  rulings on work item 540 in his words (the comments of 2026-11-28); what is counted and from which
+  answers; and what is not in it.
+- The README's line for the command says that it also shows the board's counts.
+
+**Done when** `make check` passes with a test for each line below, and the live lines hold. The tests use
+the `brigade` of Step 12's tests, with a `created_at` on each work item, and a clock that the test sets.
+
+- **By roadmap item**, with Step 12's board and one roadmap item more, 600 "Empty", third in the roadmap,
+  with the open work item 601 under it, created on the clock's day, and no row. The created times: 346 ten
+  days before the clock, 349 and 501 forty days, 300 forty days. The whole text is held by the test: the
+  second line; the block of 520 with `on the board: 1 work item, 0 open, 1 closed, 0 created in the last
+  30 days`; the block of 344 with `2 work items, 2 open, 0 closed, 1 created in the last 30 days`; the
+  block `roadmap 600 "Empty": nothing counted` with `1 work item, 1 open, 0 closed, 1 created in the last
+  30 days` and nothing under it; `under no roadmap item` with `1 work item, 1 open, 0 closed, 0 created …`;
+  `not on this board` and `no work item` with no line of counts.
+- **By tag**, same board: `tag brigade` with `2 work items, 2 open, 0 closed, 1 created …`, `tag cavalry`
+  with `1 work item, 0 open, 1 closed, 0 created …`, `tag server` with `1 work item, 1 open, …`, `no tag`
+  with 501 and 601: `2 work items, 2 open, 0 closed, 1 created …`. `roadmap items` has no line of counts.
+- A tag that only a work item with no row has: its block is `tag <name>: nothing counted` with its counts.
+- A work item created exactly 30 times 24 hours before the clock counts as created in the last 30 days;
+  one second earlier does not. A `created_at` that is no time, or is not there: counted in all, open or
+  closed, and not as created.
+- A roadmap item is never counted as a work item: a roadmap with 18 items and no work item under any of
+  them gives 18 blocks with `0 work items, 0 open, 0 closed, 0 created in the last 30 days`.
+- `--json`: `on_board` in the groups that have counts and in no other; a group with no row has
+  `"seconds": 0`, `"models": {}` and `"rows": []`.
+- `--by model` and `tally report` print what they printed after Step 12, byte for byte.
+- With no board, each of Step 12's cases: the plain report and the one line.
+- `invariants.md` holds the two sentences, word for word, and differs from the commit before in nothing
+  else. The decision record is in the index.
+- Step 12's tests pass, changed only where one holds a whole text that now has the new lines. Say in the
+  landing comment which were changed.
+- Live, on the real board: for three roadmap items, "work items" is the `total` that `brigade roadmap
+  --json` gives for it; for two tags, the counts are those of `brigade work-item list --tag <tag> --all
+  --json` and of the same with `--closed`. Put the six lines in the landing comment.
+
+**Stop and ask if** a count needs a member of the answers other than those of point 34 and `created_at`; or
+`brigade roadmap --json` and the listings disagree on how many work items a roadmap item has; or anything
+asks for a change in Brigade, of any size.
+
+Then work item 540 is done: write the landing comment and move it to the board's list for finished work.
+Closing it is the owner's.
+
 ## 6. What to carry over from Brigade's removed build
 
 The build is in `appshapes/brigade` at commit 57b659c8. Read a file with `git show 57b659c8:<path>` in a
@@ -1088,7 +1181,8 @@ have no word.
     tag, how many work items the board has, how many are open and closed, and how many were created in the
     last 30 days, marked as the board's own and not this machine's. Not in it, by the proposal the owner
     ruled on: the days a work item was in each list and the date it was closed, which Brigade gives only
-    as sentences. Its text is not in section 5 yet, and point 6 of section 8 comes before it.
+    as sentences. Section 4, point 43; Step 13 of section 5. The owner amended one sentence of
+    `invariants.md` for it (section 8, point 6).
 
 ## 8. The owner's to decide
 
