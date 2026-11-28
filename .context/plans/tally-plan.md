@@ -1123,6 +1123,11 @@ seconds for the one that hangs, and no process left. What the review found is sm
 `make check` passes. Say in the landing comment what error the test gave when it failed under load. If it
 was any other than `timed out waiting for the session's lock`, stop and ask.
 
+**Built on 2026-11-28** by Frank's session (commit 54c2e8c) and reviewed that day by the owner's session:
+the change is the one test and its comment, the test passes here five times under the race detector, and CI
+is green. The builder made the failure again under load: 36 of 36 runs failed with that error and no other,
+and none lost a write; after the change 36 of 36 pass, and with the lock broken on purpose the test fails.
+
 ### Step 13. The board's counts in the report (work item 540, the owner's "C")
 
 After Step 12b, with no review between the two: write after Step 13.
