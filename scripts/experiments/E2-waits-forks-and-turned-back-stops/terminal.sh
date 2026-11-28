@@ -9,7 +9,8 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
 out="$1"
 mkdir -p "$out/work"
-(cd "$repo" && go build -o plugin/bin/tally ./cmd/tally)
+# The plugin's launcher runs the binary of this checkout: `make dev-off` takes that away again.
+(cd "$repo" && make dev-on >/dev/null)
 cd "$out/work"
 for name in $(env | grep -E '^(CLAUDE|AI_AGENT)' | cut -d= -f1); do
   [ "$name" = "CLAUDE_CONFIG_DIR" ] || unset "$name"

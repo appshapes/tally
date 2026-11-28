@@ -14,9 +14,8 @@ CLAUDE.user.md
 .brigade
 
 # Go: built binaries and coverage never ship from the tree
-bin/
+/bin/
 dist/
-plugin/bin/tally
 cover.out
 *.test
 

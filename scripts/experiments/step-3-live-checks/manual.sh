@@ -6,7 +6,8 @@ set -e
 repo="$(cd "$(dirname "$0")/../../.." && pwd)"
 out="$repo/.ignored/manual"
 mkdir -p "$out/work"
-(cd "$repo" && go build -o plugin/bin/tally ./cmd/tally)
+# The plugin's launcher runs the binary of this checkout: `make dev-off` takes that away again.
+(cd "$repo" && make dev-on)
 cd "$out/work"
 for name in $(env | grep -E '^(CLAUDE|AI_AGENT)' | cut -d= -f1); do
   [ "$name" = "CLAUDE_CONFIG_DIR" ] || unset "$name"

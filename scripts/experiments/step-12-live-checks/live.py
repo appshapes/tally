@@ -27,6 +27,7 @@ import hashlib, json, os, subprocess, sys, tempfile, time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 PLUGIN = os.path.join(REPO, "plugin")
+# The plugin's launcher. Run `make dev-on` first, so that it runs the binary of this checkout.
 BIN = os.path.join(PLUGIN, "bin", "tally")
 WORDS = ("roadmap", "tag", "model")
 

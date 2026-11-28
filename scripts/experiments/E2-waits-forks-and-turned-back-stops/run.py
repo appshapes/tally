@@ -11,8 +11,8 @@ usage: run.py <output directory outside the repository> [model] [letters of the 
 
 Each session runs in an empty working directory, with the outer session's CLAUDE variables stripped, with
 Tally's plugin and this experiment's logging plugin. It writes field names, ids, counts and times: never a
-prompt's or a reply's text. Build plugin/bin/tally first (make plugin-dev does, or go build -o plugin/bin/tally
-./cmd/tally).
+prompt's or a reply's text. Run `make dev-on` first: the plugin's launcher then runs the binary of this
+checkout. Run `make dev-off` afterwards.
 """
 import glob, hashlib, json, os, subprocess, sys, time
 

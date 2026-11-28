@@ -24,7 +24,8 @@ machine:
 make plugin-dev
 ```
 
-This builds `plugin/bin/tally` and starts Claude Code with the plugin of the checkout. The session then counts
+This builds `bin/tally`, points the plugin's launcher at it, and starts Claude Code with the plugin of the
+checkout. `make dev-off` takes the pointer away again. The session then counts
 its turns by itself, and its model runs the first four of these commands when it takes a work item or
 stops work on one; a member can type each of them too:
 

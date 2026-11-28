@@ -49,7 +49,12 @@ const usage = `usage:
   tally [--json]                what this session works on, and what it has added to each
   tally report [<number>] [--json]   every work item this machine has added to
   tally report --by roadmap|tag|model [--json]   the same, in groups
+  tally version                 the version of this build
 `
+
+// version is the release's version. The release's build sets it; any
+// other build is a developer's.
+var version = "0.0.0-dev"
 
 // lastLine is always the last line of `tally` and of `tally report`.
 const lastLine = "counted from the transcripts; the calls Claude Code makes for itself are not in them"
@@ -118,6 +123,9 @@ func run(args []string, env func(string) string, stdin io.Reader, stdout, stderr
 		return a.off(words[1:])
 	case words[0] == "report" && len(words) <= 2:
 		return a.report(words[1:], asJSON)
+	case words[0] == "version" && len(words) == 1 && !asJSON:
+		fmt.Fprintln(a.stdout, "tally "+version)
+		return exitOK
 	}
 	return a.usage()
 }

@@ -20,4 +20,9 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      # The launcher is a shell script, and `make check` runs shellcheck on it.
+      - name: shellcheck
+        run: |
+          command -v shellcheck >/dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
+          shellcheck --version
       - run: make check

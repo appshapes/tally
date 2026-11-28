@@ -19,10 +19,13 @@ help: ## Show this help message
 # ========== The gate ==========
 
 .PHONY: check
-check: ## The gate: the rule files, the plan and the decisions are in place, every decision is in the index, no tracked file holds a conflict marker, and go vet and go test -race pass
+check: ## The gate: the rule files, the plan and the decisions are in place, every decision is in the index, no tracked file holds a conflict marker, the launcher passes sh -n and shellcheck, and go vet and go test -race pass
 	@for f in $(required); do test -s "$$f" || { echo "check: $$f is missing or empty" >&2; exit 1; }; done
 	@for f in docs/decisions/[0-9][0-9][0-9][0-9]-*.md; do b=$$(basename "$$f"); test "$$b" = 0000-template.md || grep -q "($$b)" docs/decisions/README.md || { echo "check: $$b is not listed in docs/decisions/README.md" >&2; exit 1; }; done
 	@if git grep -n -E '^(<<<<<<<|>>>>>>>)( |$$)' -- . ':(exclude)Makefile' >&2; then echo "check: a conflict marker is left" >&2; exit 1; fi
+	@command -v shellcheck >/dev/null 2>&1 || { echo "check: shellcheck is not on PATH; it checks the launcher" >&2; exit 1; }
+	sh -n plugin/bin/tally
+	shellcheck -s sh plugin/bin/tally
 	go vet ./...
 	go test -race ./...
 	@echo "check: ok"
@@ -33,9 +36,18 @@ check: ## The gate: the rule files, the plan and the decisions are in place, eve
 build: ## Build the command: bin/tally
 	go build -o bin/tally ./cmd/tally
 
+.PHONY: dev-on
+dev-on: build ## Build bin/tally and point the plugin's launcher at it, for this machine's user
+	@umask 077 && mkdir -p "$$HOME/.local/state/tally" && rm -f "$$HOME/.local/state/tally/dev-binary" && printf '%s\n' "$(CURDIR)/bin/tally" > "$$HOME/.local/state/tally/dev-binary" && chmod 0600 "$$HOME/.local/state/tally/dev-binary"
+	@echo "dev-on: the launcher runs $(CURDIR)/bin/tally"
+
+.PHONY: dev-off
+dev-off: ## Take the launcher's pointer to a developer's binary away
+	@rm -f "$$HOME/.local/state/tally/dev-binary"
+	@echo "dev-off: the pointer is gone; the launcher runs the binary of a release, when there is one"
+
 .PHONY: plugin-dev
-plugin-dev: ## Build plugin/bin/tally and start Claude Code with the plugin of this checkout
-	go build -o plugin/bin/tally ./cmd/tally
+plugin-dev: dev-on ## dev-on, then start Claude Code with the plugin of this checkout
 	claude --plugin-dir plugin
 
 # ========== Commit chain ==========

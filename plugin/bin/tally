@@ -1,0 +1,207 @@
+#!/bin/sh
+# tally: the launcher of the Tally plugin. Claude Code's hooks and the model's commands run this script, and it
+# runs the binary with every argument and the stdin untouched. POSIX sh.
+#
+# In this order (the plan's point 47, .context/plans/tally-plan.md):
+#   1. a developer's binary, named by the pointer file that `make dev-on` writes;
+#   2. the binary of the release that plugin/bin/VERSION names, from the member's own directory;
+#   3. on a cold cache, a command fetches that binary one time, checks it against plugin/bin/checksums.txt and
+#      runs it. A hook never waits for a download: `hook SessionStart` starts it in the background, and hands
+#      the model the start line.
+#
+# When it cannot go on, a hook prints nothing and exits 0, always: a hook never fails a turn. A command prints
+# one line on stderr that begins `tally: ` and exits 1.
+#
+# The one request it makes is for one file of this repository's release, one time for each version. It sends no
+# fact of the member or of a session.
+set -u
+
+hook=0
+[ "${1:-}" = hook ] && hook=1
+
+stop() {
+  [ "$hook" = 1 ] && exit 0
+  printf 'tally: %s\n' "$1" >&2
+  exit 1
+}
+
+# ---- 1. where this script is, through symbolic links --------------------------------------------------------
+script=$0
+case $script in */*) ;; *) script=./$script ;; esac
+while [ -L "$script" ]; do
+  link=$(readlink "$script") || break
+  case $link in /*) script=$link ;; *) script=${script%/*}/$link ;; esac
+done
+case $script in */*) dir=${script%/*} ;; *) dir=. ;; esac
+bindir=$(CDPATH='' cd -- "$dir" 2>/dev/null && pwd -P) || stop "cannot find the plugin's own directory"
+
+case ${HOME:-} in /*) ;; *) stop "HOME is not set" ;; esac
+state=$HOME/.local/state/tally
+
+# ---- 2. a developer's binary first ---------------------------------------------------------------------------
+# The pointer is a file in the member's own directory. No variable of its own names it: a repository's
+# settings can set a variable. It is never a file of the plugin or of a repository.
+pointer=$state/dev-binary
+if [ -f "$pointer" ] && [ ! -L "$pointer" ] && [ -r "$pointer" ]; then
+  dev=
+  IFS= read -r dev < "$pointer" || :
+  case $dev in
+    /*) if [ -f "$dev" ] && [ -x "$dev" ]; then exec "$dev" "$@"; fi ;;
+  esac
+fi
+
+# ---- 3. the version ------------------------------------------------------------------------------------------
+# One line of digits, letters, `.`, `+` and `-`, which begins with a digit or a letter: so it is never `..`,
+# and never a text that a tool reads as an option.
+version=
+more=
+if [ -f "$bindir/VERSION" ] && [ -r "$bindir/VERSION" ]; then
+  { IFS= read -r version && IFS= read -r more; } < "$bindir/VERSION" || :
+fi
+[ -z "$more" ] || version=
+case $version in
+  ''|[!0-9A-Za-z]*|*[!0-9A-Za-z.+-]*|0.0.0) stop "not released: run make dev-on in a checkout of the repository" ;;
+esac
+
+# ---- 4. the platform -----------------------------------------------------------------------------------------
+sys=$(uname -sm 2>/dev/null) || stop "cannot tell which system this is"
+os=${sys%% *}
+arch=${sys##* }
+case $os in Darwin) os=darwin ;; Linux) os=linux ;; *) stop "no release for this system: macOS and Linux only" ;; esac
+case $arch in
+  arm64|aarch64) arch=arm64 ;;
+  x86_64|amd64) arch=amd64 ;;
+  *) stop "no release for this processor: arm64 and amd64 only" ;;
+esac
+
+# ---- 5. a warm call: the binary is in its place --------------------------------------------------------------
+place=$state/bin/$version
+target=$place/tally
+if [ -f "$target" ] && [ -x "$target" ]; then exec "$target" "$@"; fi
+
+# ---- the download: one file, checked, then renamed into place -------------------------------------------------
+asset=tally_${version}_${os}_${arch}
+url=https://github.com/appshapes/tally/releases/download/v$version/$asset
+lock=$state/bin/$version.lock
+expected=
+tmp=
+held=0
+
+# ready says why the download cannot start, or nothing when it can. The asset's line must be in checksums.txt,
+# or nothing is fetched.
+ready() {
+  [ -f "$bindir/checksums.txt" ] || { printf 'the plugin has no checksums.txt'; return; }
+  expected=$(awk -v f="$asset" '$2 == f { print $1; exit }' "$bindir/checksums.txt" 2>/dev/null)
+  case $expected in
+    ''|*[!0-9a-f]*) printf 'version %s has no binary for %s/%s' "$version" "$os" "$arch"; return ;;
+  esac
+  [ "${#expected}" -eq 64 ] || { printf 'version %s has no binary for %s/%s' "$version" "$os" "$arch"; return; }
+  command -v curl >/dev/null 2>&1 || { printf 'curl is not on PATH: it fetches the binary of the release'; return; }
+  command -v shasum >/dev/null 2>&1 || command -v sha256sum >/dev/null 2>&1 ||
+    printf 'shasum or sha256sum is not on PATH: one of them checks the binary of the release'
+}
+
+sha256() {
+  if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | awk '{ print $1 }'
+  else sha256sum "$1" | awk '{ print $1 }'
+  fi
+}
+
+# take takes the lock: a directory that mkdir makes. It takes over a lock that is older than ten minutes.
+take() {
+  umask 077
+  mkdir -p "$state/bin" 2>/dev/null || return 1
+  if mkdir "$lock" 2>/dev/null; then held=1; return 0; fi
+  if [ -n "$(find "$lock" -prune -mmin +10 2>/dev/null)" ]; then
+    rmdir "$lock" 2>/dev/null
+    if mkdir "$lock" 2>/dev/null; then held=1; return 0; fi
+  fi
+  return 1
+}
+
+# tidy removes what a download left: its new file, and the lock when this process holds it.
+tidy() {
+  [ -n "$tmp" ] && rm -f "$tmp"
+  tmp=
+  [ "$held" = 1 ] && rmdir "$lock" 2>/dev/null
+  held=0
+}
+
+# fetch gets the file, checks it and puts it into its place. It says nothing: 0 is done, 1 is no place or no
+# file, 2 is a file that does not match its checksum. `tidy` removes such a file, and nothing runs it. The
+# caller holds the lock, so a new file that is there is one that a killed download left: fetch removes it.
+fetch() {
+  umask 077
+  mkdir -p "$place" 2>/dev/null && chmod 0700 "$place" 2>/dev/null || return 1
+  rm -f "$place"/.tally.* 2>/dev/null
+  tmp=$(mktemp "$place/.tally.XXXXXX" 2>/dev/null) || { tmp=; return 1; }
+  chmod 0700 "$tmp" 2>/dev/null || return 1
+  # `-q` is curl's first argument: curl then reads no config file. A config file can name more files to fetch
+  # and where to write them, and a variable can say where curl finds it.
+  curl -q -fsSL --proto =https --tlsv1.2 --max-time 120 -o "$tmp" "$url" </dev/null >/dev/null 2>&1 || return 1
+  [ "$(sha256 "$tmp")" = "$expected" ] || return 2
+  mv -f "$tmp" "$target" 2>/dev/null || return 1
+  tmp=
+  return 0
+}
+
+# ---- 6. a cold call of a hook never waits --------------------------------------------------------------------
+# The start line is what the binary's SessionStart hook prints for a session that is on nothing: the one JSON
+# object, byte for byte (the plan's point 30; `startLine` in cmd/tally/hook.go). Only that hook tells the model
+# about Tally. So on a cold cache this script prints the line in the binary's place, and the model's first
+# `tally on` then waits for the download. A test holds the two equal.
+# The backticks are characters of the line: nothing in it is a command.
+# shellcheck disable=SC2016
+start_line='{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"Tally is installed in this session: it counts the time and the tokens of each work item. When you start work on a work item, first run `tally on <number>` with the Bash tool. Leave it on from turn to turn while the work on it goes on. Run `tally off <number>` only when that work item is finished or landed, or the user moves this session to other work. When you go from one work item to another, run `tally on` for the new one before `tally off` for the old one. Run each `tally` command as a Bash call of its own, never joined to another command."}}'
+if [ "$hook" = 1 ]; then
+  if [ "${2:-}" = SessionStart ] && [ -z "$(ready)" ]; then
+    ready >/dev/null
+    if take; then
+      # This call starts the download, in the background, with its three streams on /dev/null. So Claude
+      # Code does not wait for it. The download gives the lock back at its end.
+      (
+        trap 'tidy' EXIT
+        trap 'exit 1' HUP INT TERM
+        fetch
+      ) </dev/null >/dev/null 2>&1 &
+      printf '%s\n' "$start_line"
+    elif [ -f "$target" ] && [ -x "$target" ]; then
+      # Another download ended in this moment: the binary does the hook's work.
+      exec "$target" "$@"
+    elif [ -d "$lock" ]; then
+      # Another download runs.
+      printf '%s\n' "$start_line"
+    fi
+  fi
+  exit 0
+fi
+
+# ---- 7. a cold call of a command downloads, and then runs ----------------------------------------------------
+why=$(ready)
+[ -z "$why" ] || stop "$why"
+ready >/dev/null
+umask 077
+mkdir -p "$state/bin" 2>/dev/null || stop "cannot make the directory for the binary of the release"
+trap 'tidy' EXIT
+trap 'exit 1' HUP INT TERM
+waited=0
+while :; do
+  if [ -f "$target" ] && [ -x "$target" ]; then break; fi
+  if take; then
+    # Another process can have put the binary into its place just before this one took the lock.
+    if [ -f "$target" ] && [ -x "$target" ]; then break; fi
+    fetch
+    case $? in
+      0) break ;;
+      2) tidy; stop "the file of release $version does not match its checksum: it is removed, and nothing is installed" ;;
+      *) tidy; stop "cannot fetch $url" ;;
+    esac
+  fi
+  # Another download holds the lock: wait until the binary is in its place.
+  [ "$waited" -lt 130 ] || stop "another download of release $version did not end in 130 seconds"
+  sleep 1
+  waited=$((waited + 1))
+done
+tidy
+trap - EXIT HUP INT TERM
+exec "$target" "$@"

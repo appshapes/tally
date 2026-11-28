@@ -5,7 +5,8 @@ usage: live.py headless <output directory outside the repository> [model]
        live.py terminal <the output directory that E2's terminal.py was given>
 
 headless: three short headless sessions in an empty working directory, with the outer session's CLAUDE
-variables stripped and with Tally's plugin of this checkout, built first:
+variables stripped and with Tally's plugin of this checkout. `make dev-on` runs first, so that the plugin's
+launcher runs the binary of this checkout; run `make dev-off` afterwards.
 
   1  a new session, one turn
   2  the same session resumed, one turn
@@ -93,7 +94,7 @@ def tokens(models):
 def headless(out, model):
     work = os.path.join(out, "work")
     os.makedirs(work, exist_ok=True)
-    subprocess.run(["go", "build", "-o", BIN, "./cmd/tally"], cwd=REPO, check=True)
+    subprocess.run(["make", "dev-on"], cwd=REPO, check=True, stdout=subprocess.DEVNULL)
     sessions = []
 
     def claude(label, *args):

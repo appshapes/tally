@@ -1,7 +1,8 @@
 # Gates: what runs before a push
 
 - **The gate is `make check`**, and `make push` runs it. It holds that the rule files, the plan and the decisions
-  are in place and that no tracked file holds a conflict marker, and it runs `go vet ./...` and `go test -race ./...`.
+  are in place and that no tracked file holds a conflict marker, it runs `sh -n` and `shellcheck -s sh` on the
+  plugin's launcher, and it runs `go vet ./...` and `go test -race ./...`.
   Whatever a later step adds to build, test or lint goes into `make check`, so one target is always the whole
   gate.
 - **CI** is `.github/workflows/ci.yml`: one job, `check`, which runs `make check`. A ruleset on `master` requires
