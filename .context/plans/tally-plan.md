@@ -726,7 +726,15 @@ item 541) and the facts of experiment E4:
       such a reading counts goes to the work items the session was on, as with any reading. It does not
       wait for a lock: a session whose lock is held, or whose transcript cannot be read, is left as it
       is, with no line, for the next report. After the reading the offset is the file's size, so the
-      next report reads nothing.
+      next report reads nothing. A report can be run from another session, or from none: the rule of
+      `invariants.md` on what Tally reads was amended by the owner for this, on 2026-11-28 (section 8,
+      point 7), and Step 9a's commit carries the new words.
+    - **Small rules of the build**, settled at the builder's findings. A `SessionStart` that cannot make
+      the baseline leaves a file with `unread` and no `from_start`: a later hook makes the baseline, and
+      the calls before it are not counted. A late reading that changes nothing writes no file. A
+      transcript whose last line has no line feed keeps its offset under its size, so each later report
+      opens that session's lock and reads that line again: it costs one small reading for each report,
+      and it is left so.
     - **What `tally report` prints**, with no number and no `--by`, after the rows and before the last
       line, when one session or more has a kept total:
 
@@ -1306,7 +1314,20 @@ prints nothing new. Read experiment E4 first.
 **Do.** Of point 46 of section 4: "What is kept", "Which record", "Only for a session that Tally counted
 from its start", "When the kept total goes", "`ended_at`" and "The late reading". In `internal/reader`, a
 reading also gives the newest record it met, and whether a counted call of the transcript stands after it;
-it counts nothing in another way than before. In `internal/state` and `cmd/tally`, the rest.
+it counts nothing in another way than before. In `internal/state` and `cmd/tally`, the rest. In the same
+commit:
+- In `docs/agent/repository/invariants.md`, the bullet "What it reads" becomes, word for word: "The
+  transcript that a hook was handed, and the subagent files of the same session beside it, each for that
+  session's own counts and for no other's. A session's hooks and commands read its own. `tally report` reads
+  an ended session's once more when it has grown. Never a harness's auth file, never
+  `$CLAUDE_CONFIG_DIR/sessions/*.key`, never a transcript that no hook was handed. Never hardcode
+  `~/.claude`: use `CLAUDE_CONFIG_DIR`, and `~/.claude` only when it is unset." No other word of that file
+  changes.
+- A decision record with the next free number, for the whole of point 46: the owner's two rulings on work
+  item 541 in his words (the comments of 2026-11-28: that the report shows Claude Code's own total, on the
+  condition that only Tally changes; and that the rule on what Tally reads is amended), what is kept and
+  for which sessions, why a report reads an ended session once more, what the report will print, and the
+  limits. Step 9b builds the printing under the same record and writes none of its own.
 
 **Done when** `make check` passes with a test for each line below, and the live lines hold.
 
@@ -1336,6 +1357,8 @@ it counts nothing in another way than before. In `internal/state` and `cmd/tally
   call and a record after the last hook gives that call to the `on` of the file, and keeps the total.
 - Every test of the earlier steps passes, changed only where one holds the bytes of a session's file that
   a hook made, which now has `from_start` or `ended_at`. Say in the landing comment which were changed.
+- `invariants.md` holds the new words of "What it reads", word for word, and differs from the commit before
+  in nothing else. The decision record is in the index.
 - Live, headless, with the plugin: a new session of one turn, then the same session resumed for one turn.
   After each end the file has a total, the second with more tokens than the first, and each kind of it is
   what the transcript's newest record holds. Then the same session resumed with `--fork-session`: the
@@ -1354,10 +1377,11 @@ the one named; or anything asks for a change in Brigade.
 Not before Step 9a is reviewed.
 
 **Do.** Of point 46: "What `tally report` prints", "The sessions with no total", "`tally report --json`" and
-the two parts after them. In the same commit: a decision record with the next free number, with the owner's
-words from work item 541, what is kept and shown, why only for a session counted from its start, and the
-limits; and in the README, after the commands, three sentences: what the block is, that the numbers in it
-are Claude Code's and not Tally's, and which sessions have none.
+the two parts after them. In the same commit, in the README, after the commands, three sentences: what the
+block is, that the numbers in it are Claude Code's and not Tally's, and which sessions have none. And one
+small thing for every report: a model's name is printed with the characters of the Unicode classes Cc and Cf
+taken out, in `modelLine`, because a record's model name is kept as it came. The decision record is Step
+9a's; this step writes none.
 
 **Done when** `make check` passes with a test for each line below, and the live line holds.
 
@@ -1372,6 +1396,8 @@ are Claude Code's and not Tally's, and which sessions have none.
   `not_in_transcripts`; with no kept total the three are `{}` and `sessions` is 0.
 - `tally report 346`, `tally report --by roadmap`, `--by tag`, `--by model` and `tally`, each also with
   `--json`: byte for byte what they printed before the step, for the same files.
+- A model whose name holds an escape character (U+001B) and a right-to-left override (U+202E), in a sum and
+  in a kept total: every line that names it prints the name without the two.
 - Live, after Step 9a's terminal line: `tally report` prints the three blocks for the two sessions. Put
   them in the landing comment, with the count by hand of each transcript beside the second block.
 
@@ -1487,5 +1513,13 @@ a later step of Tally (step 8); and this session goes on as the reviewing sessio
    count of time and tokens comes from the harness's own records. A report may also show how many work items
    the board has, taken from `brigade` as released and marked as the board's." The change is made in step
    13's commit and not before it, with a decision record that names that comment.
+
+7. **The rule on what Tally reads, for step 9a.** `invariants.md` said: "The transcript a hook is handed, and
+   the subagent files of the same session beside it. Never a harness's auth file, never
+   `$CLAUDE_CONFIG_DIR/sessions/*.key`, never another session's files." Step 9a has `tally report` read an
+   ended session's own transcript once more, and a report can be run from another session. The builder
+   stopped on it before its push. **Ruled on 2026-11-28: the words are amended** (comment on work item
+   541), so that the rule says plainly what is done. The new words are in Step 9a's text, and that step's
+   commit carries them with its decision record.
 
 Nothing of this section is open.
