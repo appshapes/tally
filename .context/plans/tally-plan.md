@@ -162,8 +162,8 @@ a command can run at once. No symlink is followed and no session file over 8 MiB
 ```
 
 The key `""` of `sums` is "no work item": what a session spent with no work item on. The key `""` of `models`
-is "model not given". `last_record_at` is the newest `timestamp` of any record read so far. A session's file is
-never removed for its age. `counted_from`, `call_at`, `waited_ms` and `stopped_at` are the review of step 3's
+is "model not given". `last_record_at` is the newest `timestamp` read so far of a record that is the model's
+work: a call, or a tool's result (point 26 below). A session's file is never removed for its age. `counted_from`, `call_at`, `waited_ms` and `stopped_at` are the review of step 3's
 (points 18 to 23 below); each is left out of the file when it is empty, and a file without them is read as it
 is.
 
@@ -240,9 +240,11 @@ The rules of one record, settled on 2026-11-27 at the builder's questions:
   used. Without such an object, `cache_creation_input_tokens` goes to `cache_write_unsplit`. No token is
   dropped and no kind is guessed.
 - **The model.** A record whose `message.model` is absent or empty is counted under the model `""`.
-- **The time.** The reader returns the newest `timestamp` of any record it read in this call, of any type, in
-  the transcript or a subagent file, and no time when it read none. A record with no timestamp, or one that
-  does not parse, changes nothing.
+- **The time.** The reader returns the newest `timestamp` it read in this call of a record that is the model's
+  work, in the transcript or a subagent file, and no time when it read none: a record of type `assistant`, or
+  a record of type `user` that has a `sourceToolAssistantUUID`, which is a tool's result (point 26 below; until
+  the review of step 3b it was a record of any type). A record with no timestamp, or one that does not parse,
+  changes nothing.
 - **A file that shrank.** It is read from 0 and its `last_ids` are emptied.
 - **A line over the cap.** It is skipped once its newline is there. Until then the offset stays at its start,
   and the reader never holds more than the cap in memory: a long line is measured first, and read whole only
@@ -391,6 +393,7 @@ from a sentence above, this one holds.
     and that finds no turn open and a `stopped_at`: adds the seconds from `stopped_at` to now, less this
     reading's `waited`, never less than 0, to the work items that are on, and sets `stopped_at` to now. Every
     other `Stop` with no turn open adds nothing. (Without it a turn of 11.4 seconds added 1: E2, case M.)
+    Point 27 changes two things here: where the wait is taken out, and what such another `Stop` does.
 22. **A call is counted once in a session.** In one reading the transcript is read first, then the subagent
     files in the order of their names. A message id that this reading has already counted from another file,
     or that is among the saved `last_ids` of another file, is not counted; it is remembered among this file's
@@ -413,6 +416,35 @@ from a sentence above, this one holds.
     the model to run `tally on` again. Section 8 has the choice for the owner.
 25. **What Tally still does not use.** No hook is added: not `PermissionRequest`, and not `PostToolUse`, which
     would run Tally at every tool call. Claude Code's own `turn_duration` is not read (section 3).
+
+Settled at the review of step 3b on 2026-11-27, at the builder's five points, for step 3c:
+
+26. **`last_record_at` is moved only by the model's work.** That is a record of type `assistant`, and a record
+    of type `user` that has a `sourceToolAssistantUUID`: a tool's result (27,786 of the 27,788 results in this
+    machine's files have it, and none of the 2,949 other records of type `user`). No other record moves it.
+    Claude Code writes dated records while nobody works: a summary when the member is away, a local command,
+    a queued prompt, a hook's attachment. After an Esc such a record would add its seconds at the next prompt,
+    at a session's end and at a cut. (The builder found it: 209 of 838 session ends on Frank's machine have
+    such a record a minute or more after the last call. In the replay of this machine's transcripts 11 turns in
+    which the model did no work added 9 minutes that way.)
+27. **Between a `Stop` and the `Stop` that follows a turn-back.** With no turn open and a `stopped_at`, a
+    reading's `waited` moves `stopped_at` forward by that time; `stopped_at` can then carry a part of a second.
+    So the `Stop` of point 21 takes no wait of its own: it adds the seconds from `stopped_at` to now. (Before,
+    a reading between the two, such as a `SubagentStop`, dropped the wait, and an hour at a question in the
+    turned-back part would have been added. The builder found it.) And a `Stop` that finds no turn open and
+    whose `stop_hook_active` is not `true` sets `stopped_at` to now and adds nothing: it is a `Stop` like any
+    other, and the time before it is no turned-back part. (Without that, a prompt whose hook was lost would
+    leave an old `stopped_at`, and a turn-back after the next `Stop` would add everything since.)
+28. **What points 21 and 27 leave**, named and not built. `tally on` and `tally off` between a `Stop` and the
+    `Stop` that follows a turn-back cut nothing: the whole of that part goes to the set that is on at its end.
+    And a turned-back part that ends with no `Stop` (the Esc key, the session's end) adds nothing. At those
+    moments Tally cannot tell whether the model went on after the `Stop` or a prompt's hook was lost, and
+    adding on that guess would add a wait whenever it was the second. The right way keeps the parts and their
+    sets until a `Stop` with `stop_hook_active` confirms them. It is a later step (section 7, step 10), for
+    when Tally is used with a plugin that keeps a session going through its `Stop` hook.
+29. **The newest 8 ids of a file stay.** Point 22 has the window in its words: a copy that is read one reading
+    later than its message, after nine more calls, in a reading that fell between the message and the fork's
+    file.
 
 ### The commands
 
@@ -592,6 +624,34 @@ Remove the test sessions' files and transcripts afterwards, as in step 3.
 
 **Stop and ask if** a point of 18 to 23 cannot be built as it is written, or a live line does not hold.
 
+**Built on 2026-11-27** by Frank's session (commit 5d20251) and reviewed that day by the owner's session. The
+build holds every line above; the review ran the live lines again on another machine with the same results.
+It also replayed that machine's own transcripts through the built hook, with the records' times as the clock
+(E2, "The replay"): in 331 turns that a typed prompt started, what Tally adds is Claude Code's own figure
+within 1.3 seconds in 99 of 100, and in none more than 3 seconds over it. The builder's review found four
+holes in the points as they were written, and they are step 3c.
+
+### Step 3c. Two corrections of the review of step 3b
+
+**Do.** Points 26 and 27 of section 4, in `internal/reader`, `internal/state` and `cmd/tally`. And in
+`cmd/tally/main.go` the function `change` has two variables named `now`: give the list of work items a name
+of its own.
+
+**Done when** `make check` passes with a test for each line below.
+
+- A call at second 10, then a record of type `system` at second 200 and a record of type `user` with no
+  `sourceToolAssistantUUID` at second 300: `last_record_at` is second 10, and the next prompt closes a turn
+  that was open there. A record of type `user` with a `sourceToolAssistantUUID` at second 20 moves it to 20.
+- A `Stop` that closes a turn at second 1, a call at 2, its person's answer at 3602, a `SubagentStop` at 3604,
+  a `Stop` with `stop_hook_active` `true` at 3611: 11 seconds in all, not 3611.
+- A `Stop` that closes a turn at second 1, a `Stop` at 3600 that finds no turn and has `stop_hook_active`
+  `false`, a `Stop` at 3610 with `stop_hook_active` `true`: the last adds 10 seconds, not 3609.
+
+Live: `terminal.py <dir> 20` and `run.py <dir> sonnet M` again, with the bounds of step 3b.
+
+Step 3c and step 4 are built one after the other, two commits, with no review between them: write to the
+owner's session after both.
+
 ### Step 4. The skill
 
 **Do.** The skill of section 4. And in `README.md`, under a heading of its own, how a member uses Tally in a
@@ -631,6 +691,8 @@ spans), `internal/harness/watch/usage.go` (no watcher).
 8. **A budget on a work item** (Brigade's work item 350).
 9. **A cost the harness states itself.** Claude Code writes one into the transcript at a session's end, in the
    `cost-state` record (section 3), and gives one to a member's status line.
+10. **Work-item changes inside a part that a `Stop` hook turned back** (section 4, point 28): keep the parts
+    and their sets until a `Stop` with `stop_hook_active` confirms them, and add them then.
 
 ## 8. The owner's to decide
 

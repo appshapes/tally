@@ -1,0 +1,214 @@
+package main
+
+// The replay of experiment E2 (docs/experiments/E2-waits-forks-and-turned-back-stops.md).
+//
+// It is a test of cmd/tally that is not in the tree: its name ends in .txt, and
+// it is compiled in through an overlay, because it uses the helpers of that
+// package's tests (newWorld, input, fire, session). From the repository's root:
+//
+//	printf '{"Replace": {"%s/cmd/tally/zz_replay_test.go": "%s/scripts/experiments/E2-waits-forks-and-turned-back-stops/replay_test.go.txt"}}' "$PWD" "$PWD" > <a file outside the repository>
+//	TALLY_REPLAY_ROOT="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/projects" go test -overlay <that file> ./cmd/tally -run TestReplayReal -count=1 -v
+//
+// It feeds each transcript under TALLY_REPLAY_ROOT to the built hook, record by
+// record, in a scratch home, with the records' own times as the clock: a
+// UserPromptSubmit before each prompt's record, a Stop at each turn_duration
+// record. Then it sets what Tally added for the turn beside Claude Code's own
+// figure. It reads the member's own transcripts and prints counts and times
+// only: never a prompt, a reply or a path. It does not feed the subagent files.
+
+import (
+	stdjson "encoding/json"
+	"bufio"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+)
+
+type replayRec struct {
+	Type             string             `json:"type"`
+	Subtype          string             `json:"subtype"`
+	Timestamp        string             `json:"timestamp"`
+	IsMeta           bool               `json:"isMeta"`
+	IsSidechain      bool               `json:"isSidechain"`
+	IsCompactSummary bool               `json:"isCompactSummary"`
+	DurationMs       float64            `json:"durationMs"`
+	Message          *struct {
+		Content stdjson.RawMessage `json:"content"`
+	} `json:"message"`
+}
+
+func (r *replayRec) shape() (isResult bool, text string) {
+	if r.Message == nil || len(r.Message.Content) == 0 {
+		return false, ""
+	}
+	var s string
+	if stdjson.Unmarshal(r.Message.Content, &s) == nil {
+		return false, s
+	}
+	var blocks []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if stdjson.Unmarshal(r.Message.Content, &blocks) != nil {
+		return false, ""
+	}
+	for _, b := range blocks {
+		if b.Type == "tool_result" {
+			isResult = true
+		}
+		if b.Type == "text" && text == "" {
+			text = b.Text
+		}
+	}
+	return isResult, text
+}
+
+type turnRow struct {
+	tally, harness float64
+	typed          bool
+}
+
+func TestReplayReal(t *testing.T) {
+	root := os.Getenv("TALLY_REPLAY_ROOT")
+	if root == "" {
+		t.Skip("no TALLY_REPLAY_ROOT")
+	}
+	files, _ := filepath.Glob(filepath.Join(root, "*", "*.jsonl"))
+	sort.Strings(files)
+	var rows []turnRow
+	var interrupted, leakN int
+	var interruptedTally, interruptedSpan, leak float64
+	sessions := 0
+	for _, src := range files {
+		f, err := os.Open(src)
+		if err != nil {
+			continue
+		}
+		w := newWorld(t)
+		transcript := filepath.Join(w.home, "t.jsonl")
+		out, err := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		in := input(transcript, "")
+		total := func() float64 {
+			s := w.session()
+			if s == nil {
+				return 0
+			}
+			var n int64
+			for _, sum := range s.Sums {
+				if sum != nil {
+					n += sum.Seconds
+				}
+			}
+			return float64(n)
+		}
+		br := bufio.NewReaderSize(f, 1<<20)
+		open := false       // a turn that the replay opened and no Stop closed
+		typed := false      // its prompt was typed, not a notice
+		var promptAt, lastWork time.Time
+		before := 0.0
+		events := 0
+		for {
+			line, err := br.ReadBytes('\n')
+			if len(line) > 0 && line[len(line)-1] == '\n' {
+				var rec replayRec
+				if stdjson.Unmarshal(line, &rec) == nil && !rec.IsSidechain {
+					at, terr := time.Parse(time.RFC3339Nano, rec.Timestamp)
+					isResult, text := rec.shape()
+					switch {
+					case terr == nil && rec.Type == "user" && !isResult && !rec.IsMeta && !rec.IsCompactSummary && !strings.HasPrefix(text, "[Request interrupted"):
+						// A prompt: its hook runs before the record is written.
+						w.now = at
+						w.fire("UserPromptSubmit", in)
+						events++
+						if open {
+							got := total() - before
+							span := lastWork.Sub(promptAt).Seconds()
+							if span < 0 {
+								span = 0
+							}
+							interrupted++
+							interruptedTally += got
+							interruptedSpan += span
+							if got > span+2 {
+								leakN++
+								leak += got - span
+							}
+						}
+						before = total()
+						open, typed, promptAt, lastWork = true, !strings.HasPrefix(strings.TrimSpace(text), "<"), at, at
+					case terr == nil && rec.Type == "system" && rec.Subtype == "turn_duration":
+						w.now = at
+						w.fire("Stop", in)
+						events++
+						if open {
+							rows = append(rows, turnRow{tally: total() - before, harness: rec.DurationMs / 1000, typed: typed})
+							if d := total() - before - rec.DurationMs/1000; d > 3 {
+								fmt.Printf("over: file %d, Tally %.1f s, Claude Code %.1f s\n", sessions, total()-before, rec.DurationMs/1000)
+							}
+						}
+						open = false
+					case terr == nil && (rec.Type == "assistant" || (rec.Type == "user" && isResult)):
+						lastWork = at
+					}
+				}
+				if _, werr := out.Write(line); werr != nil {
+					t.Fatal(werr)
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		_ = f.Close()
+		_ = out.Close()
+		if events > 0 {
+			sessions++
+		}
+		_ = os.RemoveAll(w.home)
+	}
+	report := func(name string, pick func(turnRow) bool) {
+		var res []float64
+		var st, sh, over, under float64
+		var nOver, nUnder int
+		for _, r := range rows {
+			if !pick(r) {
+				continue
+			}
+			d := r.tally - r.harness
+			st += r.tally
+			sh += r.harness
+			if d > 3 {
+				nOver++
+				over += d
+			}
+			if d < -3 {
+				nUnder++
+				under -= d
+			}
+			if d < 0 {
+				d = -d
+			}
+			res = append(res, d)
+		}
+		if len(res) == 0 {
+			fmt.Printf("%s: none\n", name)
+			return
+		}
+		sort.Float64s(res)
+		q := func(p float64) float64 { return res[int(float64(len(res)-1)*p)] }
+		fmt.Printf("%s: %d turns; Tally %.1f h; Claude Code %.1f h; abs difference median %.2f s, p90 %.2f, p99 %.1f, max %.0f; Tally over by more than 3 s in %d turns (%.2f h), under in %d (%.2f h)\n",
+			name, len(res), st/3600, sh/3600, q(0.5), q(0.9), q(0.99), res[len(res)-1], nOver, over/3600, nUnder, under/3600)
+	}
+	fmt.Printf("sessions replayed: %d of %d files\n", sessions, len(files))
+	report("turns a typed prompt started", func(r turnRow) bool { return r.typed })
+	report("turns a notice started", func(r turnRow) bool { return !r.typed })
+	fmt.Printf("turns with no Stop (closed at the next prompt): %d; Tally %.2f h; from the prompt to the last call or tool result %.2f h; Tally over that by more than 2 s in %d turns, %.2f h\n",
+		interrupted, interruptedTally/3600, interruptedSpan/3600, leakN, leak/3600)
+}

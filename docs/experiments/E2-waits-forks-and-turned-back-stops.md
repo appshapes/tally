@@ -90,6 +90,39 @@ The plan's section 4 has them as points 18 to 25.
 5. **A record older than the session's first reading is passed over**, wherever it turns up.
 6. **`/clear` starts with nothing on.** Tally could carry `on` over by the parent process; it does not.
 
+## The replay
+
+Added at the review of step 3b, on commit 5d20251 (the corrections as built). `replay_test.go.txt` is a test of
+`cmd/tally` that is compiled in through an overlay; its first lines say how. It feeds each of this machine's
+transcripts to the built hook, record by record, in a scratch home, with the records' own times as the
+clock: a `UserPromptSubmit` before each prompt's record and a `Stop` at each `turn_duration` record. Then it
+sets what Tally added for the turn beside Claude Code's own figure. 83 sessions, counts and times only. It
+does not feed the subagent files.
+
+| Turns | Tally | Claude Code | The difference |
+| --- | --- | --- | --- |
+| 331 that a typed prompt started | 18.9 h | 20.1 h | Median 0.28 seconds; 99 in 100 within 1.3 seconds. **None over by more than 3 seconds.** One under, by 1.25 hours: a turn with a second prompt typed into it, which the replay sets beside the whole turn's figure. |
+| 1,447 that a notice, a command or another session's message started | 64.9 h | 100.8 h | Median 0.34 seconds. Under by more than 3 seconds in 108 turns, 36.3 hours: there Claude Code's figure is the wrong one (answer 4). Over by more than 3 seconds in 7 turns, 19 minutes. |
+
+The seven: four are over by 120 seconds each, in turns with a command that ran for 120 seconds; Claude Code's
+figure leaves those seconds out, and Tally counts a running command as work. Two are the replay's own: it
+took a record for a prompt that was none. One is over by 25 seconds, in a turn with two answers by a person.
+
+36 turns of the replay had no `Stop`. In 11 of them, where the model did no work at all, a record that is no
+work moved the newest time, and they added 9 minutes: a summary that Claude Code writes when the member is
+away, a local command. The plan's point 26 ends that: only a call and a tool's result move that time. A
+tool's result is a record of type `user` with a `sourceToolAssistantUUID`: 27,786 of the 27,788 results in
+this machine's transcripts and subagent files have it, and none of the 2,949 other records of type `user`.
+
+The live cases on the same commit, on this machine: case K, the forked session has its one call; case M, 11
+seconds for a session of 11.2; case O, 199 output tokens, 98,925 cache reads and 21,096 cache writes, each the
+`cost-state` record's; `terminal.py`, a dialog left open 20 seconds added 2 seconds where Claude Code has 1.9,
+a question 1 where it has 1.8, an interrupted reply and the turn after it 7, a dialog closed with Esc and the
+`/clear` after it 0.
+
+An Esc that comes before the reply has begun puts the prompt back into the input line. `terminal.py` empties
+the line after its Esc since then; before, the next prompt was typed after the old one.
+
 ## Not measured
 
 - A tool that runs for minutes after the member allowed it. Tally will take that time out with the wait;

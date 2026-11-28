@@ -165,8 +165,11 @@ def main():
         type_line("Write the numbers from 1 to 400, one number on each line, each followed by a sentence of ten words about that number. No tools.")
         time.sleep(6)
         key("Escape")
+        time.sleep(1)
+        # An Esc that comes before the reply has begun puts the prompt back into the input line: empty it.
+        key("C-u"); key("C-u")
         fired = log.count("Stop") - stops
-        time.sleep(25)
+        time.sleep(24)
         type_line(OK)
         log.wait("Stop", stops + fired, 60)
         return "Esc after 6 s fired %d Stop; the next prompt came 25 s later" % fired
