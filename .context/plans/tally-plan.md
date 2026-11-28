@@ -10,7 +10,8 @@ them is [ADR 0001](../../docs/decisions/0001-keep-time-and-tokens-per-work-item-
 1. Work the steps of section 5 in their order, one at a time. Do not start a step before the one before it is
    reviewed.
 2. Each step has **Do**, **Done when** and **Stop and ask if**. A step is done when every "Done when" line was
-   shown on the running thing, and its output is in a comment on work item 538.
+   shown on the running thing, and its output is in a comment on the step's work item: 538 for the first
+   version, and for a later step the one that section 7 names.
 3. Where this plan is silent, unclear or wrong, stop and ask. Do not design around it. Write to the owner's
    session `reviewer-session-usage-rjae` with `brigade send`, or ask the owner, and wait.
 4. Build only what the step names. No option, flag, file or command that this plan does not name.
@@ -479,6 +480,132 @@ Settled at the review of step 3c on 2026-11-27, for step 4. The evidence is
     `stopped_at` to now, as every other `Stop` with no turn does. (In step 3c it returned with nothing set,
     so a session that Tally first saw in the middle of such a loop would count none of the loop's parts.)
 
+Settled on 2026-11-28 for the steps 11 and 12, at the builder's eight questions on work item 540 and with the
+owner's ruling on it ("A then C, but if there are Brigade changes then pause and discuss, otherwise
+continue."). Where one of them differs from a sentence elsewhere in this section, this one holds.
+
+32. **A sum keeps its work item's id.** In the first version a sum was kept under its number alone, and
+    `tally report` added the sums of every session of the machine by number. But a machine can hold the
+    boards of two teams, and both can have a work item 346: the two were added to one line, with no sign.
+    The reviewing session found it on 2026-11-28, when the builder asked which board a report groups by.
+    - `Sum` gets a member `"id"`, left out of the file when it is empty. In a session's file `sums` stays
+      keyed by the number: one session is in one directory, and so on one board.
+    - When Tally adds seconds or counts to the sum of a work item that is on, and the sum has no id, the sum
+      takes the id that the work item has in `on`, when that one is not empty.
+    - When `tally on` gives a work item an id (a new entry of `on`, or an entry that had none), the session's
+      sum of that number takes it too, when there is such a sum and it has no id.
+    - A sum that has an id keeps it, whatever `on` says later. The sum of "no work item" never has one.
+    - **What an id is.** 1 to 64 characters, each one a digit, a letter `a` to `z` or `A` to `Z`, `-` or
+      `_`. Brigade's ids are 16 hex digits; the rule is wider so that another form does not break Tally,
+      and narrow enough that an id can be printed. An id that `brigade` gives and that is anything else is
+      taken as no id, with the line that an answer with no id has today
+      (`tally: brigade gave no answer for work item <number>; it is taken without its id`). An id in a
+      session's file that is anything else, in `on` or in `sums`, is read as no id; the file is no error.
+    - A file that was written before Step 11 has sums with no id. It is read as it is, and `"v"` stays 1.
+33. **`tally report` adds by number and by id.** A row is what all the sessions of the machine added to one
+    work item. For each number:
+    - when no sum of that number has an id, or all the ids are the same one: one row, with all the sums
+      of that number added, the ones with no id too. Its id is that one id, or empty;
+    - when the sums have two or more ids: one row for each id, in the order of the ids, and after them one
+      row for the sums with no id, when there are any.
+
+    "No work item" is one row. The rows are in the order of today's lines: by number, "no work item" last.
+    - A number with one row prints as before: `346: 1 h 5 min`, then its model lines.
+    - A number with several rows prints each with the first 8 characters of its id,
+      `346 (id 9f3c1a20): 1 h 5 min`, and the row with no id as `346 (id not known): 12 min`. When two ids of
+      one number begin with the same 8 characters, both print whole.
+    - `tally report 346` prints every row of 346, and `346: nothing counted` when there is none.
+    - `tally report --json` prints `{"rows": [...]}`, in the order of the printed rows. An entry is
+      `{"number": 346, "id": "<the id, or empty>", "seconds": 3900, "models": {...}}`, with `models` as in
+      a session's file, and `"number": null` for "no work item". With nothing counted: `{"rows": []}`.
+      Until Step 11 it printed `{"sums": {...}}` by number; nothing was released with it.
+    - `tally` and `tally --json` print a session's own sums as before; a sum that has an id shows it in
+      `--json`.
+    - **A limit that stays.** A sum with no id is added to the one id of its number, or stands as "id not
+      known". Such sums come from a session that ran before Step 11, or from a `tally on` that got no
+      answer from `brigade`. On a machine with two boards a sum like that can be on the wrong line.
+34. **`tally report --by roadmap`, `--by tag` and `--by model`** (the owner's "A"). The counting and the
+    session files do not change: the report groups the rows of point 33.
+    - **The form.** `--by` takes the next argument as its word, and the word is `roadmap`, `tag` or `model`.
+      `--json` goes with it. These are usage errors, with the usage text on stderr and exit 2: no word;
+      another word; `--by=<word>`; `--by` twice; `--by` with a number (`tally report 346 --by tag`); `--by`
+      with a command other than `report`. The usage text gets the line
+      `tally report --by roadmap|tag|model [--json]   the same, in groups`.
+    - **What Tally asks of Brigade**, for `roadmap` and for `tag`, one call after the other:
+      `brigade work-item list --all --json` (the open work items), `brigade work-item list --closed --json`
+      (the closed ones) and `brigade roadmap --json` (the roadmap items, in the roadmap's order). Each call
+      is made as `tally on` makes its own (point 4 of "Rules settled for step 2"): the same four variables
+      and no other, ten seconds, a process group of its own that is killed when the wait is over, at most
+      8 MiB of the answer. One function makes every call to `brigade`, the one of `tally on` too.
+      `--by model` asks Brigade nothing.
+    - **What it reads of the answers**, and nothing else. Of each entry of `result.items` in the first
+      two: `number`, `id`, `tags` (a list of texts) and `roadmap` (the number of the roadmap item the work
+      item is under; the member is not there when it is under none). Of each entry of `result.roadmap` in
+      the third, in the list's order: `number`, `id` and `title`. A roadmap item is in neither listing: it
+      is known from the third answer alone. Read on 2026-11-28 on Brigade 0.61.0, team appshapes: 170
+      open, 116 closed, 18 roadmap items; 56, 41 and 23 KB.
+    - **The board is there** when all three answers are JSON with `"ok": true` and the list named above.
+      With no `brigade` on PATH, or when one answer is anything else (no team, no board, a timeout, no
+      JSON, an answer cut at the cap): there is no board. Then the command prints what `tally report`
+      prints, byte for byte, and on stderr the one line
+      `tally: brigade gave no board; the groups are missing`, and exits 0.
+    - **Which rows are of this board.** The board is the one of the directory where the command runs. A
+      row with an id is of this board when a work item or a roadmap item of the answers has that id. A row
+      with no id is of this board when one of them has its number. Every other row, but "no work item",
+      is "not on this board".
+    - **By roadmap item.** The first line is `by roadmap item, on the board of this directory`. Then one
+      block for each roadmap item that has a row, in the roadmap's order: the rows of the work items under
+      it, and the roadmap item's own row when a session was on it. Then, by number, a block for each
+      roadmap number that a work item names and the third answer does not have. Then the blocks
+      `under no roadmap item` and `not on this board`, each only when it has a row. Then `no work item` as
+      `tally report` prints it, when there is one, and the last line.
+    - **By tag.** The first line is `by tag, on the board of this directory`. One block for each tag that
+      has a row, in the order of the tags' names. A work item with two tags is in both blocks. Then the
+      blocks `no tag` (work items of this board that have none), `roadmap items` (the rows of roadmap
+      items: the answers give no tags for them) and `not on this board`, each only when it has a row. Then
+      `no work item`. Then, only when a row is in two or more blocks, the line
+      `a work item with several tags is in several blocks: the tag blocks do not add up`. Then the last
+      line.
+    - **A block** is a header, the model lines of everything in it added up, and one line for each of its
+      rows, in the order of point 33:
+
+      ```text
+      roadmap 344 "Usage and cost for each work item": 2 work items, 6 h 12 min
+        claude-fable-5-2: 31 calls, input 120, output 9,400, cache read 512,000, cache write 3,100
+        346: 1 h 5 min
+        349: 5 h 7 min
+      ```
+
+      A tag's header is `tag brigade: 2 work items, 6 h 12 min`. The others are `under no roadmap item: …`,
+      `no tag: …`, `roadmap items: …` and `not on this board: …`. One row is `1 work item`. The time is
+      the rows' seconds added, printed as everywhere. The model lines are those of `tally report`, in its
+      order. A row's line is its number, with `(id …)` as in point 33 when the number has several rows,
+      and its time; a row's own model lines are not printed. No sum of all tokens and no percent: the
+      kinds stay apart.
+    - **A title or a tag is a teammate's words, and a model reads the report.** Only a roadmap item's
+      title is printed, and only cleaned: every character of the Unicode classes Cc and Cf (control and
+      format characters) is taken out, every run of white space becomes one space, a `"` becomes `'`, and
+      what is over 80 characters is cut and ends in `...`. It stands in double quotes after the number. A
+      roadmap item with no title, or one the third answer does not have, prints as `roadmap 344`. A tag's
+      name is cleaned the same way, without the quotes, and cut at 40 characters; a tag that is empty
+      after it is passed over. A work item's title is never printed.
+    - **By model.** The first line is `by model`. Then one model line for each model, with the counts of
+      all rows added, in the order of `tally report`. No time: seconds are kept for a work item, not for
+      a model. Then the last line.
+    - **`--json`.** `{"by": "roadmap", "board": true, "groups": [...], "rows": [...]}`, and the same with
+      `"tag"`. `rows` is the list of point 33. A group is
+      `{"kind": "roadmap", "key": "344", "title": "...", "seconds": 22320, "models": {...}, "rows": [...]}`,
+      in the order of the printed blocks, its `rows` as in point 33. `kind` is `roadmap` for a roadmap
+      item's block, `tag` for a tag's, and `other` for the rest; `key` is then the roadmap item's number as
+      a text, or the tag's cleaned name, or one of `none` (under no roadmap item, or no tag),
+      `roadmap_items` and `not_on_board`. So a tag that is named `none` is told from the block `no tag`.
+      `title` is the printed title, or empty. "No work item" is in no group: it is the
+      entry of `rows` with `"number": null`. With no board: `"board": false` and `"groups": null`. By
+      model: `{"by": "model", "models": {...}, "rows": [...]}`, with no `board` and no `groups`.
+    - **Limits that stay**, which the step's decision record names: a row with no id is matched by its
+      number; the groups are those of one board, the one of the directory; a title, a tag and a roadmap
+      item are what the board says when the report runs, not when the work was done.
+
 ### The commands
 
 - `tally on <number>...`: adds each number to `on`. If `brigade` is on PATH, it first runs
@@ -488,7 +615,8 @@ Settled at the review of step 3c on 2026-11-27, for step 4. The evidence is
 - `tally`: prints the session's work items and, for each, its time and its tokens. `--json` prints the same as
   JSON.
 - `tally report [<number>] [--json]`: adds up every session file on this machine and prints each work item's
-  time and tokens, by model.
+  time and tokens, by model. From Step 11 on a line is a row: a number and an id (point 33).
+- `tally report --by roadmap|tag|model [--json]`, from Step 12 on: the same rows in groups (point 34).
 - `tally hook <event>`: for the hooks.
 
 A command finds its session in `CLAUDE_CODE_SESSION_ID`. With that variable unset it prints
@@ -740,6 +868,113 @@ item 538 is in Done since then.
 
 **After step 4 the first version is done.** Stop there. Every later step needs the owner's word.
 
+The steps below have it (section 7 says for which, in which order, and under which work item). They are
+worked as section 1 says: one at a time, each one reviewed by the owner's session before the next is started.
+A step's output goes in a comment on its own work item.
+
+### Step 11. A sum keeps its work item's id (work item 540)
+
+A correction of the first version, before the wider report: point 32 has why. It changes what a session's
+file holds, so it is small on purpose and comes alone.
+
+**Do.** Points 32 and 33 of section 4, in `internal/state` and `cmd/tally`. `state.Total` gives way to a
+function that gives the rows of point 33 in their order; `state.Keys` stays, for the order of one session's
+own sums. Nothing of `internal/reader` changes, and no hook's turn rule.
+
+**Done when** `make check` passes with a test for each line below, and the live lines hold.
+
+- A session that is on 346 with the id `aaaaaaaaaaaaaaaa`: after a `Stop` that adds seconds and counts, the
+  file's sum of 346 has that id.
+- `tally on 346`, a call, and `tally off 346`, all inside one turn: the sum of 346 has the id. (The settle of
+  `off` gives it before the set changes.)
+- A sum of 346 that was made with no id, because `brigade` gave none; then `tally on 346` gets the id: the
+  entry of `on` and the sum both have it afterwards.
+- A sum that has an id, in a file whose `on` says another id for that number: after a hook the sum has the
+  id it had.
+- A file as the first version wrote it, with sums that have no `id`: it is read, a hook adds to it, it is
+  written, and no error comes. Its `"v"` is 1.
+- `brigade` gives an id of 65 characters, an id with a space, an id with a control character: each is taken
+  as no id, with the one line on stderr, and the number is on. A file that holds such an id in `on` or in
+  `sums` is read with that id empty.
+- Rows, each case as two or three session files. (a) 346 with the same id in both: one row, printed
+  `346: …`. (b) Ids `aaaaaaaaaaaaaaaa` and `bbbbbbbbbbbbbbbb`: two rows, `346 (id aaaaaaaa): …` then
+  `346 (id bbbbbbbb): …`, each with its own time and model lines. (c) One id and one sum with no id: one
+  row, printed `346: …`, with both added. (d) Two ids and one sum with no id: three rows, the last
+  `346 (id not known): …`. (e) Two ids that begin with the same 8 characters: both print whole.
+- In each case of the line above, the seconds and every count, added over all rows, are the same numbers
+  added over all the sums of the session files.
+- `tally report 346` in case (b) prints both rows. `tally report 346 --json` gives two entries.
+- `tally report --json` prints `{"rows": [...]}` in the order of the printed rows; the entry of "no work
+  item" has `"number": null`; with no session file it prints `{"rows": []}`.
+- Every test of the steps 1 to 4b passes, changed only where it read `{"sums": ...}` from
+  `tally report --json`. Say in the landing comment which tests were changed, and how.
+- Live, the counting did not change:
+  `python3 scripts/experiments/step-3-live-checks/live.py <dir> sonnet ABCDEG` gives what step 3 asks of
+  those cases, within step 3's bounds.
+- Live, on a machine that holds the boards of two teams which both have one number: in a session of each
+  team run `tally on <that number>` and one short turn. Then `tally report <that number>` prints two rows.
+  Put the two lines in the landing comment, with the ids' first 8 characters. Where no such machine is at
+  hand, say so; the tests then stand alone.
+
+**Stop and ask if** a test of an earlier step fails for a reason other than the shape of
+`tally report --json`; or a session's file would need a new `"v"`.
+
+### Step 12. The report by roadmap item, tag and model (work item 540, the owner's "A")
+
+**Do.** Point 34 of section 4, in `cmd/tally`. The collection and the session files do not change. Write
+ADR 0004 in the same commit: that Tally reads the board's listing and the roadmap for a report, the owner's
+ruling on work item 540 in his words, what is read of the answers, and the limits that point 34 names. Add
+the command to the README's list.
+
+**Done when** `make check` passes with a test for each line below, and the live lines hold. The tests give
+Tally a `brigade` of their own on PATH, as the tests of `tally on` do, that answers the three calls from
+files and writes down each call and its environment.
+
+- Each of the six usage errors of point 34 exits 2 with the usage text on stderr and nothing on stdout.
+- **By roadmap item**, with this board: roadmap items 520 "Later" (first in the roadmap) and 344 "Usage"
+  (second); open work items 346 (under 344, tag `brigade`), 349 (under 344, tags `brigade` and `server`) and
+  501 (under none, no tag); the closed work item 300 (under 520, tag `cavalry`). And these rows: 300, 344,
+  346, 349, 501, 777 and "no work item". The output is, line for line: the first line; the block of 520
+  with 300; the block of 344 with 344, 346 and 349; `under no roadmap item` with 501; `not on this board`
+  with 777; `no work item`; the last line. The test holds the whole text.
+- **By tag**, same board and rows: `tag brigade` with 346 and 349, `tag cavalry` with 300, `tag server` with
+  349, `no tag` with 501, `roadmap items` with 344, `not on this board` with 777, `no work item`, the line
+  about several tags, the last line. With 349 under one tag only, the line about several tags is not
+  printed.
+- A work item under a roadmap number that the third answer does not have: its block is `roadmap <number>`,
+  with no title, after the roadmap's own blocks.
+- A block's time is its rows' seconds added, and each count of its model lines is its rows' counts added.
+  By roadmap item every row is in one block: the blocks and "no work item" add up to what `tally report`
+  prints in all.
+- **By id.** Two rows of 346, one with an id that the board has and one with an id it does not have: the
+  first is in its block and the second in `not on this board`, each printed with `(id …)`. A row of 346
+  with no id, and a board that has 346: it is in 346's block.
+- **A title** with a line feed, an escape character (U+001B), a right-to-left override (U+202E), a `"` and
+  100 characters prints on one line, without the three, with `'`, and cut at 80 characters with `...`. A
+  tag of 60 characters with a control character prints cleaned and cut at 40.
+- **No board**, each one a test: no `brigade` on PATH; `brigade` exits 1 with no output; the second call
+  answers `{"ok": false}`; one answer is no JSON; one answer has no `result.items`; one call does not come
+  back (the test sets the wait to 100 milliseconds, and no process of it is left). In each: stdout is byte
+  for byte that of `tally report`, stderr has the one line, the exit code is 0. With `--json`:
+  `"board": false`, `"groups": null`, and `rows`.
+- **By model**: `brigade` is not called (its record of calls is empty); one model line for each model,
+  with the counts of all rows added; no time.
+- **`--json`** for each of the three words is the object of point 34, and its groups are in the order of
+  the printed blocks.
+- The child of each call has `HOME`, `PATH`, `CLAUDE_PID` and `CLAUDE_CONFIG_DIR` and no other variable.
+- `tally`, `tally report`, `tally report 346`, `tally on`, `tally off` and the hooks do what they did after
+  Step 11: their tests pass unchanged.
+- Live, in a session in a checkout of a team with a board: `tally report --by roadmap`, `--by tag` and
+  `--by model`, each also with `--json`. Check ten rows by hand against `brigade work-item show`: the
+  roadmap item and the tags are the board's. Say how long the three calls took together.
+- Live, the same three in a directory with no team: the plain report and the one line.
+- Live, typed by a member in a terminal outside a session, in the same checkout: say what it prints. If it
+  says "no board" there, say which variable `brigade` missed; do not add one.
+
+**Stop and ask if** an answer of `brigade` lacks a member that point 34 names; or the three calls take more
+than five seconds together on the real board; or anything asks for a change in Brigade, of any size: the
+owner's words are "if there are Brigade changes then pause and discuss".
+
 ## 6. What to carry over from Brigade's removed build
 
 The build is in `appshapes/brigade` at commit 57b659c8. Read a file with `git show 57b659c8:<path>` in a
@@ -757,45 +992,87 @@ spans), `internal/harness/watch/usage.go` (no watcher).
 
 ## 7. Later steps, each at the owner's word
 
-5. **A release that others can install**: a launcher that fetches the release's binary and checks its
-   checksum, as Brigade's `plugin/bin/brigade` does, the release steps, and a marketplace file.
-6. **Sharing with the team**, off unless a member turns it on.
+**The word given on 2026-11-28, and the order.** The owner gave his word for the steps 11, 12 and 13 (work
+item 540: "A then C, but if there are Brigade changes then pause and discuss, otherwise continue."), for the
+first part of step 9 (work item 541) and for step 5 (work item 542). They are built **in this order: 11, 12,
+13, 9a, 5**, one at a time, each one reviewed before the next is started. A step's text is in section 5
+before its build starts; where it is not there yet, the owner's reviewing session writes it. The other steps
+have no word.
+
+5. **A release that others can install** (work item 542; after 9a): a launcher that fetches the release's
+   binary and checks its checksum, as Brigade's `plugin/bin/brigade` does, the release steps, and a
+   marketplace file in this repository. Ruled on 2026-11-28, in comments on work item 542: the repository is
+   public at the first release, which is the owner's own action, after a session of his has read the
+   repository for anything that should not be public; Tally is not listed in Brigade's marketplace; macOS
+   and Linux only. The build makes a release possible and cuts none: a release is the owner's to call. Its
+   text is not in section 5 yet.
+6. **Sharing with the team**, off unless a member turns it on. No word: the owner ruled "no shared total for
+   now" (section 8, point 1).
 7. **The other harnesses**: Codex CLI, Grok Build, Muse Code, Antigravity CLI. Brigade's removed build has
    readers for the first three (`internal/harness/watch/hostfacts_codex.go`, `hostfacts_muse.go`,
-   `grokname.go` at 57b659c8); none was proven live for sums by work item.
-8. **A budget on a work item** (Brigade's work item 350).
+   `grokname.go` at 57b659c8); none was proven live for sums by work item. No word.
+8. **A budget on a work item** (work item 350, in Wanting). No word. The owner ruled on 2026-11-28 that it
+   stays a later step of Tally. Its description still says US dollars and an estimated cost, which Tally has
+   not: it needs new words before a build.
 9. **A cost the harness states itself.** Claude Code writes one into the transcript at a session's end, in the
    `cost-state` record (section 3), and gives one to a member's status line.
+   - **9a. Claude Code's own total for a session** (work item 541; after 13). At a session's end Tally keeps
+     the token counts of the `cost-state` record, where there is one, and a report shows them beside what
+     was counted on the session's work items, with the difference as "on no work item". The record's sums go
+     on over a resume and a fork, so the difference is taken from the record before. Only Tally changes: the
+     owner agreed on that condition. Its text is not in section 5 yet.
+   - The record's cost in US dollars, and the status line's, have no word.
 10. **Work-item changes inside a part that a `Stop` hook turned back** (section 4, point 28): keep the parts
-    and their sets until a `Stop` with `stop_hook_active` confirms them, and add them then.
+    and their sets until a `Stop` with `stop_hook_active` confirms them, and add them then. No word.
+11. **A sum keeps its work item's id** (work item 540; section 4, points 32 and 33; Step 11 of section 5). A
+    correction of the first version, found on 2026-11-28: on a machine with the boards of two teams, the
+    sums of two work items with one number were added together.
+12. **The report by roadmap item, tag and model** (work item 540, the owner's "A"; section 4, point 34;
+    Step 12 of section 5).
+13. **The board's counts in that report** (work item 540, the owner's "C"): for each roadmap item and each
+    tag, how many work items the board has, how many are open and closed, and how many were created in the
+    last 30 days, marked as the board's own and not this machine's. Not in it, by the proposal the owner
+    ruled on: the days a work item was in each list and the date it was closed, which Brigade gives only
+    as sentences. Its text is not in section 5 yet, and point 6 of section 8 comes before it.
 
 ## 8. The owner's to decide
 
-0. **What Tally does about the calls the transcript does not show** (section 3: about 5 percent of the output
-   and the cache reads, and nearly all of the uncached input). Three ways: say so and leave it, which is the
-   first version; or read the `cost-state` record at a session's end and keep the harness's own total for the
-   session beside what was counted on its work items, so that a report shows both and the difference as "on
-   no work item"; or spread the difference over the session's work items by their share, which is an
-   allotment and no measurement. The review recommends the second, as part of step 9. The largest of those
-   calls is a compaction's: in a session that was compacted four times in one turn the transcript showed 9
-   percent of the output tokens (E2, case N). And the record's sums go on over a resume and a fork, so the
-   second way has to take the difference from the record before.
+**Ruled on 2026-11-28.** Each point was put to the owner by itself, in the conversation of his session
+`reviewer-session-usage-rjae`. The question and the option he chose, in the words put to him, are in a
+comment on the work item named.
 
-1. **How a team sees totals** (step 6). A comment on the work item through `brigade work-item comment`, at
-   most one for each session and work item, which changes nothing in Brigade; or one number on a work item
-   that anything can add to, which is a change to Brigade; or no shared total.
-2. **Windows.** The first version is for macOS and Linux.
-3. **Whether Tally is listed in Brigade's marketplace**, by a pinned reference to this repository, once it is
-   released.
-4. **Whether `on` follows a session over `/clear`.** Now it does not (section 4, point 24): after `/clear`
-   nothing is on until the model runs `tally on` again, and what the session does until then is on no work
-   item. Two other ways. Carry `on` over, by the parent process of the two hooks: right when the member
-   cleared to go on with the same work, wrong, and silently, when they cleared to start other work. Or tell
-   the model: at the start after a clear Tally prints one line for the model, "the session before this one
-   was on 346", and the model runs `tally on 346` if the work goes on. That would be the first thing a hook
-   of Tally prints. The review recommends leaving it as it is until a member misses the time.
+0. **What Tally does about the calls the transcript does not show** (section 3: about 5 percent of the output
+   and the cache reads, and nearly all of the uncached input; after compactions far more: in a session that
+   was compacted four times in one turn the transcript showed 9 percent of the output tokens, E2, case N).
+   The three ways were: say so and leave it; keep the harness's own total for the session beside what was
+   counted, with the difference as "on no work item"; or spread the difference over the session's work items
+   by their share, which is an allotment and no measurement. **Ruled: the second**, as step 9a (work item
+   541). His words: "Does "Show Claude Code's total too" mean only changes to Tally? If so then I agree with
+   your recommendation." It does. One sentence of the question was wrong and is corrected on work item 541:
+   a report does say that such calls are left out, in its last line; it does not say how much they are.
+1. **How a team sees totals** (step 6). **Ruled: no shared total for now** (comment on work item 538). Each
+   member sees their own machine's numbers in `tally report`. Step 6 stays unbuilt until a team that uses
+   Tally asks for it. The two ways not chosen: a comment on the work item through
+   `brigade work-item comment`, and one number on a work item that anything can add to, which is a change to
+   Brigade.
+2. **Windows.** **Ruled: when a member on Windows asks** (work item 542). The first release says macOS and
+   Linux.
+3. **Whether Tally is listed in Brigade's marketplace.** **Ruled: not listed** (work item 542). Tally has a
+   marketplace of its own in this repository, and Brigade's keeps one plugin.
+4. **Whether `on` follows a session over `/clear`.** **Ruled: it stays as it is** (comment on work item 538;
+   section 4, point 24): nothing is on after `/clear`, and the model turns a work item on again when the work
+   goes on. It is changed only if a member misses time. The two ways not chosen: carry `on` over, or tell the
+   model at the start after a clear which work items the session before was on.
 5. **The time a tool ran after the member allowed it** is taken out of the turn with the wait before it
-   (section 4, point 18): a build of five minutes that the member allowed at a dialog adds nothing. A member
-   who allows such commands by a rule loses nothing. To tell the two apart Tally would have to run at every
-   tool call (`PermissionRequest` and `PostToolUse`, whose `duration_ms` is the tool's own time). The review
-   recommends not doing that.
+   (section 4, point 18). **Ruled: it stays as it is** (comment on work item 538): Tally runs only at a
+   session's start and end and at a turn's start and end, and never at a tool call.
+
+Also ruled that day, on the board: work item 538 is closed, the first version being done; work item 350 stays
+a later step of Tally (step 8); and this session goes on as the reviewing session.
+
+**Open.**
+
+6. **One sentence of `invariants.md`, before step 13.** It says: "Every count comes from the harness's own
+   records." A report that shows the board's counts shows numbers that come from Brigade's listing. The owner
+   ruled step 13 in, and the sentence is his alone to change. It is put to him before step 13's text is
+   written; until then step 13 is not started.
