@@ -1,0 +1,5 @@
+{
+  "name": "tally-e2-turn-back",
+  "version": "0.0.1",
+  "description": "Experiment E2 of appshapes/tally: a Stop hook that turns back the first Stop of each turn, once, as another plugin's hook can."
+}

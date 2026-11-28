@@ -31,7 +31,8 @@ tally report            every work item this machine has added to: time and toke
 ```
 
 A turn of four minutes that used 1,000,000 tokens, in a session that is on 346 and 349, adds two minutes and
-500,000 tokens to each. An hour of waiting between two turns adds nothing.
+500,000 tokens to each. An hour of waiting between two turns adds nothing. Neither does the time a turn waits
+for the member: at a permission dialog, or at a question the session asks.
 
 ## 3. The facts to build on
 
@@ -43,7 +44,7 @@ A turn of four minutes that used 1,000,000 tokens, in a session that is on 346 a
 | The transcript "is written asynchronously and may lag the in-memory conversation". | documented |
 | A subagent's calls are not in the transcript. They are in `agent-<id>.jsonl` files, in the folder `<transcript path without .jsonl>/subagents/`. | seen: 15 such files with 228 model calls beside six transcripts with 1,714, and no sidechain record inside a transcript |
 | A hook command's `timeout` is in seconds. A SessionEnd hook has 1.5 seconds unless its `timeout` raises it. | documented |
-| At `Stop` the turn's last model call is in the transcript: 21 of 21 turns, and the file did not grow in the second after. | seen (E1) |
+| At `Stop` of a headless session the turn's last model call is in the transcript: 21 of 21 turns, and the file did not grow in the second after. A terminal session differs: see below. | seen (E1) |
 | `SubagentStop` names the subagent's file in `agent_transcript_path`, and the file is complete then. | seen (E1) |
 | The input of `Stop` has `background_tasks`: a list of tasks, each with a `type` (`subagent` or `shell`) and a `status` (`running`). A turn's `Stop` can come while a subagent still works; its calls are written after that `Stop`. | seen (E1) |
 | When a background task ends, Claude Code starts a turn by itself: a `UserPromptSubmit` the user did not type, then a `Stop`. | seen (E1) |
@@ -53,7 +54,15 @@ A turn of four minutes that used 1,000,000 tokens, in a session that is on 346 a
 | `CLAUDE_CODE_SESSION_ID` holds the session's id, in a hook and in a command the model runs, and equals the input's `session_id`. | seen (E1); not documented |
 | A resume (`--resume <id>`) keeps the session id and appends to the same transcript. `SessionStart` says `source` `resume`. | seen (E1) |
 | A headless session that gets SIGINT in a turn fires no `Stop`, then `SessionEnd`. | seen (E1) |
-| What the Esc key in a terminal session fires, and what `/clear` does to the session id. | not known |
+| The Esc key in a turn fires no hook. The next event is the `UserPromptSubmit` of the next prompt. The transcript gets a record dated at the Esc. | seen (step 3; E2) |
+| `/clear` fires `SessionEnd` with the `reason` `clear`, then `SessionStart` with the `source` `clear`, a new `session_id` and a new transcript. Both hooks have the same parent process, the two are under a second apart, and no member names the session before. | seen (step 3; E2) |
+| A compaction, asked for with `/compact` or started by Claude Code in the middle of a turn, fires `PreCompact`, then `SubagentStop` with an empty `agent_type`, `SessionStart` with the `source` `compact`, and `PostCompact`. The session id and the transcript stay. No `Stop` comes with it. | seen (step 3; E2, four in one turn) |
+| `claude --resume <id> --fork-session` fires `SessionStart` with the `source` `fork` and a new `session_id`. The new transcript does not exist then, nor at the first prompt's hook. Afterwards it holds a copy of the old session's records, each with its old `timestamp`, and the new ones. | seen (E2) |
+| A resume from another working directory keeps the session id. Its `SessionStart` names a `transcript_path` in the new directory's folder, which does not exist; every later hook names the session's real file. | seen (E2) |
+| A `Stop` that another plugin's `Stop` hook turns back: the model goes on with no prompt and no `UserPromptSubmit`, and the `Stop` that ends it has `stop_hook_active` `true`. | seen (E2) |
+| When a permission dialog or a question (the tool `AskUserQuestion`) is shown, `PermissionRequest` fires, and `Notification` six seconds later. `PostToolUse` has the tool's own `duration_ms`. Tally uses none of the three. | seen (E2) |
+| In a terminal session the turn's last model call is not yet in the transcript when the `Stop` hook runs (11 of 11 turns); in a headless session it is (21 of 21). The next hook reads it. | seen (E2; E1) |
+| A `SubagentStop` with an empty `agent_type` is a call Claude Code makes for itself. It names no file. In a terminal session one follows most `Stop`s by half a second. | seen (step 3; E2) |
 | No hook input and no variable carries tokens or cost. | documented |
 
 ### What a transcript holds
@@ -87,6 +96,27 @@ Seen on 2.1.332. One line is one JSON record.
   model, which appear under a model no record names, and requests whose answer was not kept. So what Tally
   counts for a work item is what the transcript shows, and it is a little less than what was spent. Tally
   does not read `cost-state` in the first version; section 8 has the choice.
+- **A compaction's own call is one of those.** In a session that Claude Code compacted four times in one
+  turn, the transcript's calls were 794 of the record's 8,722 output tokens and 519,753 of its 732,017 cache
+  reads (E2). In a short session without one they were all of it: 1,339 of 1,339, and 798,067 of 798,067
+  (step 3).
+- **A tool's result says who allowed it.** The result is a record of type `user`. Its member
+  `permissionDecision` has a `decision` and a `source`: `config` when a rule allowed the call, and a word that
+  begins with `user` when a person decided (`user_temporary`, `user_reject`). An answer to a question the
+  session asked (`AskUserQuestion`) is such a result too. A dialog that the member closes with the Esc key
+  gives a result with `toolDenialBeforeRun` `true` and no `permissionDecision`. In this machine's transcripts
+  112 of 23,242 results were a person's, 110 of them answers to a question (E2).
+- **The file of a subagent of the type `fork`** begins with a record of type `fork-context-ref`, and then a
+  copy of the parent's message that started it: an `assistant` record with the same `message.id` and the same
+  `timestamp` as in the transcript (E2; one such file among 190 on this machine).
+- **Claude Code's own turn duration.** In a terminal session Claude Code ends a turn with a record
+  `"type": "system"`, `"subtype": "turn_duration"`, whose `durationMs` is what it shows the member as the
+  turn's time. It leaves out the time a tool call waited for a person. A headless session writes none, and
+  neither does a turn that was interrupted. For a turn that a task's notice started it is wrong: 15,375
+  seconds for a turn of 135 (81 such turns over by five minutes or more on this machine). Tally does not
+  read it. The live checks of step 3b compare with it, for turns that a typed prompt started.
+- `cost-state` also has `totalAPIDuration`, `totalToolDuration` and `totalDuration`. A resume and a fork carry
+  the record's sums over from the session before.
 
 ### What Brigade gives
 
@@ -116,9 +146,11 @@ a command can run at once. No symlink is followed and no session file over 8 MiB
   "v": 1,
   "session_id": "…",
   "transcript_path": "<the path a hook was handed>",
-  "files": { "<path>": { "offset": 0, "last_ids": ["msg_…"] } },
+  "counted_from": "2026-11-27T11:58:00Z",
+  "files": { "<path>": { "offset": 0, "last_ids": ["msg_…"], "call_at": "2026-11-27T12:03:09.512Z" } },
   "on": [ { "number": 346, "id": "<the work item's id, or empty>" } ],
-  "turn": { "started_at": "2026-11-27T12:00:00Z" },
+  "turn": { "started_at": "2026-11-27T12:00:00Z", "waited_ms": 0 },
+  "stopped_at": "2026-11-27T11:59:40Z",
   "last_record_at": "2026-11-27T12:03:10Z",
   "sums": {
     "346": { "seconds": 120, "models": { "claude-fable-5-2": { "calls": 3, "input": 10, "output": 200,
@@ -131,7 +163,9 @@ a command can run at once. No symlink is followed and no session file over 8 MiB
 
 The key `""` of `sums` is "no work item": what a session spent with no work item on. The key `""` of `models`
 is "model not given". `last_record_at` is the newest `timestamp` of any record read so far. A session's file is
-never removed for its age.
+never removed for its age. `counted_from`, `call_at`, `waited_ms` and `stopped_at` are the review of step 3's
+(points 18 to 23 below); each is left out of the file when it is empty, and a file without them is read as it
+is.
 
 ### The hooks
 
@@ -143,19 +177,25 @@ session's id is the input's `session_id`. A hook never calls `brigade`.
 | --- | --- |
 | `SessionStart` | Creates the session's file if there is none. For a file it creates, each offset is the file's size now: what was spent before Tally's first reading is no work item's. For a file that is there and has a reading: reads, and, when the input's `source` is `resume` or `startup`, closes an open turn at `last_record_at`. Such a turn was left by a process that ended with no `SessionEnd`, and it is never closed at now. With any other `source` it only reads: Claude Code documents `compact`, which can come in the middle of a turn that goes on, and `clear`. |
 | `UserPromptSubmit` | Reads. Then closes an open turn at `last_record_at` as it is after this reading, and opens a new one at now. A turn is open at a prompt when no `Stop` closed it: the user interrupted it, or a subagent still worked at its `Stop`. |
-| `Stop` | Reads. Then: if the input's `background_tasks` has a task whose `type` is `subagent` and whose `status` is `running`, leaves the turn open. Otherwise closes the turn at now. |
+| `Stop` | Reads. Then: if the input's `background_tasks` has a task whose `type` is `subagent` and whose `status` is `running`, leaves the turn open. Otherwise closes the turn at now, and keeps that time as `stopped_at`. With no turn open, a `Stop` whose `stop_hook_active` is `true` adds the seconds since `stopped_at` (point 21 below). |
 | `SubagentStop` | Reads. |
-| `SessionEnd` | Reads. Then closes an open turn at now. |
+| `SessionEnd` | Reads. Then closes an open turn at `last_record_at` as it is after this reading. |
 
 A running task of `type` `shell` does not keep a turn open: a server left running in the background is not
 work. When such a task ends, Claude Code starts a turn by itself, and that turn counts like any other.
 
-**An open turn is closed at now only by a `Stop` or a `SessionEnd`.** A prompt and a session's start close it
-at `last_record_at`, the newest record that was read, because nothing else says how long the session went on
-working. So a turn that waits for a subagent counts up to the subagent's last record, and a session that was
-killed, or left alone after an interrupt, never has the hours until someone came back added to it. (The rule
-of 2026-11-27 before this one kept such a turn open over the next prompt with a `waiting` mark; a session
-killed while it waited, and resumed a day later, would have counted the day. The review of step 2 found it.)
+**An open turn is closed at now only by a `Stop`.** A prompt, a session's start and a session's end close it
+at `last_record_at`, the newest record that was read, and never after now, because nothing else says how long
+the session went on working. So a turn that waits for a subagent counts up to the subagent's last record, and
+a session that was killed, or left alone after an interrupt, never has the hours until someone came back
+added to it. (The rule of 2026-11-27 before this one kept such a turn open over the next prompt with a
+`waiting` mark; a session killed while it waited, and resumed a day later, would have counted the day. The
+review of step 2 found it. Until the review of step 3 a `SessionEnd` closed at now too: the Esc key in a turn,
+an hour of nothing and `/exit` would have added the hour, which the builder found. The records a session's
+end appends carry no `timestamp`, so `last_record_at` is not moved by the end itself.)
+
+**The time a turn waits for the member is taken out of it** (point 18 below). Without that rule a turn that
+sat at a permission dialog for 90 seconds added 92 seconds, where Claude Code itself gave the turn 1.8 (E2).
 
 Any hook that finds no file for its session creates it as `SessionStart` does. A subagent file that appears
 later has no saved offset and is read from 0.
@@ -163,9 +203,9 @@ later has no saved offset and is read from 0.
 A hook prints nothing on stdout and always exits 0. On any error it writes one line to stderr and changes
 nothing, so the next event counts what this one could not.
 
-A resume keeps the session id, so the session's file and its `on` are the same after it. What `/clear` does
-to the session id is not known yet. How `on` follows the session across a `/clear` is decided in step 3, when
-the live session has shown it. Until then a new session id starts with nothing on.
+A resume keeps the session id, so the session's file and its `on` are the same after it. `/clear` ends the
+session and starts one with a new id (section 3). **A new session id starts with nothing on**, after `/clear`
+too: decided at the review of step 3 (point 24 below). Tally does not carry `on` over, and the skill says so.
 
 ### Reading, and closing a turn
 
@@ -181,10 +221,14 @@ calls can arrive after its parent's `Stop`.
    `"type": "assistant"`, a `message.id`, a `message.usage` and a model that is not `<synthetic>`: if the id is
    among the file's `last_ids`, skip it; else count it once and remember the id (keep the newest 8 ids for
    each file: in 4,104 calls of 58 real files, the records of one message were never apart). A count that is missing or negative makes the record skipped.
+   A record that is older than the session's first reading is passed over (point 23 below), and a call is
+   counted once in a session, not once in each file (point 22).
 2. Add the counts to each work item in `on`, in equal shares. A share is the whole number division; the
    remainder goes to the first work item in `on`, so that the shares add up to the total. With nothing in
    `on`, add all of it to `""`.
 3. Save the new offsets, and `last_record_at` when a newer time was read.
+4. Add the time that tool calls waited for the member, as the records read show it, to the open turn's
+   `waited_ms` (point 18).
 
 The rules of one record, settled on 2026-11-27 at the builder's questions:
 
@@ -217,8 +261,9 @@ The rules of one record, settled on 2026-11-27 at the builder's questions:
   `subagents` folder, or of the folder it is in, is not followed. The saved offset of a file that is gone is
   kept as it is.
 
-**Closing a turn** is the time. `seconds` is the closing time minus `turn.started_at`, in whole seconds, and
-never less than 0. Add it to each work item in `on` by the same rule of shares, then clear `turn`.
+**Closing a turn** is the time. `seconds` is the closing time minus `turn.started_at`, less the turn's
+`waited_ms`, in whole seconds, and never less than 0. Add it to each work item in `on` by the same rule of
+shares, then clear `turn`.
 
 ### Rules settled for step 2
 
@@ -231,8 +276,9 @@ section, this one holds.
 2. **A hook saves the input's `transcript_path` in the session file.** `on` and `off` need it.
 3. **`on` and `off` settle before they change the set.** With a `transcript_path` and no `unread` mark, the
    command first reads, adds the tokens to the old set, and, when a turn is open, adds the turn's seconds so
-   far to the old set and sets `started_at` to now. Then it changes `on`. So a
-   session that goes from 346 to 349 in the third minute of a turn gives three minutes to 346.
+   far to the old set and starts the turn's count again. Then it changes `on`. So a
+   session that goes from 346 to 349 in the third minute of a turn gives three minutes to 346. (Until the
+   review of step 3 "so far" was up to now; point 20 below makes it up to `last_record_at`.)
 4. **`tally on` and `brigade`.** The child gets `HOME`, `PATH`, `CLAUDE_PID` and `CLAUDE_CONFIG_DIR`, and ten
    seconds. `ok`: the id is kept. `not_found`: exit 2, and no number of that command is added. Any other
    outcome (no team, no board, a timeout, an answer that is no JSON): the number is taken with an empty id and
@@ -308,6 +354,66 @@ Settled at the review of step 2, for the first commit of step 3:
     cannot be read. A transcript with such a path is an error of the reading. Nothing that cannot be written
     back is ever put in the session file.
 
+Settled at the review of step 3 on 2026-11-27, for step 3b. The evidence is
+[experiment E2](../../docs/experiments/E2-waits-forks-and-turned-back-stops.md). Where one of them differs
+from a sentence above, this one holds.
+
+18. **The time a tool call waits for the member is taken out of the turn.** A tool call waits for the member
+    at a permission dialog, and at a question the session asks (`AskUserQuestion`). The turn is open all that
+    time, and it is not work. The transcript shows it, in the record of the tool's result.
+    - **In the reader.** Each file has a `call_at`: the `timestamp` of the newest record of type `assistant`
+      read in that file. It is kept in the file's state with the record's own precision, because the result
+      can be read in a later reading than its call.
+    - A record of type `user` is **a person's answer** when its `permissionDecision` is an object whose `source`
+      is a text that begins with `user`, or when its `toolDenialBeforeRun` is `true`. Nothing else makes one:
+      a `source` of `config` is a rule's, and it takes no time out.
+    - For a person's answer whose `timestamp` parses, in a file that has a `call_at` that is not after it: add
+      the time from `call_at` to that `timestamp` to the reading's `waited`, and set the file's `call_at` to
+      that `timestamp`. So two answers to one message never take the same seconds out twice.
+    - **In the state.** A reading's `waited` is added to the open turn's `waited_ms`. With no turn open it is
+      dropped (but for point 21). A turn that is closed or cut subtracts its `waited_ms`, and its seconds are
+      never less than 0.
+    - **What it leaves.** The time the tool itself ran after the member allowed it goes with the wait: nothing
+      in the transcript tells the two apart. A question has no such time. And two subagents that each wait
+      for the member at once take the seconds they share out twice. Both make the time a little less, never
+      more.
+19. **`SessionEnd` closes an open turn at `last_record_at`**, as it is after its reading, and never after now:
+    the same as a prompt and a session's start. Only a `Stop` closes a turn at now.
+20. **`on` and `off` cut the open turn at `last_record_at`**, as it is after the command's own reading: never
+    after now, and never before `started_at`. The seconds before the cut, less `waited_ms`, go to the old set.
+    Then `started_at` is the cut and `waited_ms` is 0. So a `tally` command that waits at its own permission
+    dialog gives that wait to neither set: the wait is after the cut, and the command's result takes it out
+    when it is read. The few seconds of the model call that asked for the command go to the new set.
+21. **A `Stop` that another plugin's hook turns back.** The model then goes on with no prompt, and the `Stop`
+    that ends it finds no turn. So: when a `Stop` closes a turn at now, the session keeps that time as
+    `stopped_at`. A prompt, a session's start with the `source` `startup` or `resume`, and a session's end
+    remove it. A `Stop` whose input has `stop_hook_active` `true` (any other shape of that member is `false`),
+    and that finds no turn open and a `stopped_at`: adds the seconds from `stopped_at` to now, less this
+    reading's `waited`, never less than 0, to the work items that are on, and sets `stopped_at` to now. Every
+    other `Stop` with no turn open adds nothing. (Without it a turn of 11.4 seconds added 1: E2, case M.)
+22. **A call is counted once in a session.** In one reading the transcript is read first, then the subagent
+    files in the order of their names. A message id that this reading has already counted from another file,
+    or that is among the saved `last_ids` of another file, is not counted; it is remembered among this file's
+    `last_ids` as a counted one is. (The file of a subagent of the type `fork` begins with a copy of its
+    parent's message. Without this rule a session had 274 output tokens where Claude Code's own record had
+    164: E2, case O.)
+23. **A record older than the session's first reading is passed over.** The session file has `counted_from`:
+    the time, in whole seconds, at which a hook made the file, or gave a file that a command made its
+    baseline. The reader is handed it, and a record whose `timestamp` parses and is before it is passed over
+    whole: no count, no `call_at`, no wait, no `last_record_at`. A record with no `timestamp` that parses is
+    read as before. A session file without `counted_from` has no such limit. (A session made with
+    `--fork-session` gets a transcript that does not exist at its first hooks and then holds the old
+    session's records; so does a session that is resumed from another directory before Tally has a file for
+    it. Without this rule a forked session that made one call had five: E2, case K.) The offsets of the
+    baseline stay: they spare the reading of a long file.
+24. **`/clear` starts a session with nothing on.** Tally does not carry `on` from the session that ended. It
+    could: the two hooks have the same parent process and come within a second (section 3). But a member
+    clears to go on with the same work as often as to start other work, the model that would run `tally off`
+    no longer knows what is on, and time on the wrong work item is worse than time on none. The skill tells
+    the model to run `tally on` again. Section 8 has the choice for the owner.
+25. **What Tally still does not use.** No hook is added: not `PermissionRequest`, and not `PostToolUse`, which
+    would run Tally at every tool call. Claude Code's own `turn_duration` is not read (section 3).
+
 ### The commands
 
 - `tally on <number>...`: adds each number to `on`. If `brigade` is on PATH, it first runs
@@ -329,7 +435,10 @@ Time is printed as hours and minutes (`1 h 5 min`). Tokens are printed in full, 
 
 One skill, `plugin/skills/work/SKILL.md`, that tells the model: run `tally on <number>` when it takes a work
 item, `tally off <number>` when it stops work on it, several can be on at once, and `tally` shows the user
-what was counted. Brigade's skills are not changed.
+what was counted. When the session goes from one work item to another: `tally on <the new one>` first, then
+`tally off <the old one>` (point 16). A new session has nothing on, and so has a session after `/clear`: when
+the work on a work item goes on there, run `tally on <number>` again (point 24). Brigade's skills are not
+changed.
 
 ## 5. The steps
 
@@ -435,12 +544,64 @@ without the hooks.
 - With the plugin not installed, a session runs no code of Tally and writes no file: show that
   `$HOME/.local/state/tally/` does not change.
 
+**Built on 2026-11-27** by Frank's session (commit 89f51b0) and reviewed that day by the owner's session. The
+build holds every line above: the review ran the live checks again and had the same numbers, Tally's counts
+equal to Claude Code's own record in a session of 25 calls. The review then tried what the list does not
+name, and found five faults that are the plan's, not the build's
+([experiment E2](../../docs/experiments/E2-waits-forks-and-turned-back-stops.md)). They are step 3b.
+
+### Step 3b. The corrections of the review of step 3
+
+**Do.** Points 18 to 23 of section 4, in `internal/reader`, `internal/state` and `cmd/tally`. No new hook, no
+new command, no new file. The four new members of the session file are left out when they are empty, and
+`"v"` stays 1.
+
+**Done when** `make check` passes with a test for each line below, and the live lines show the same.
+
+- A person's answer 90 seconds after its call, in a turn of 92 seconds: the turn adds 2 seconds. The same for
+  a result with `toolDenialBeforeRun`. A result whose `source` is `config` takes nothing out.
+- Two person's answers to one message, 60 and 120 seconds after the call: 120 seconds are taken out, not 180.
+- A call that is read in one reading and its answer in the next: the wait is taken out.
+- A wait that is longer than the turn so far gives 0 seconds, never less. A wait that is read with no turn
+  open changes nothing.
+- The Esc key in a turn, an hour of nothing, then the session's end: the hour is not added.
+- `tally off 346` that waited an hour at its own dialog: 346 has the seconds up to the call. The set after it
+  has what comes after the answer, and the hour is on neither.
+- A `Stop` that closes a turn after 1 second, then a `Stop` with `stop_hook_active` `true` ten seconds later:
+  11 seconds in all. The same second `Stop` with `stop_hook_active` `false`, or after a prompt in between,
+  adds nothing of that time.
+- A subagent file that begins with a copy of a message the transcript holds: the call is counted once. Also
+  when the copy is read one reading later than the message.
+- A transcript that turns up with four calls older than `counted_from` and one newer: one call is counted, and
+  the old records move no time and take no wait out.
+- A session file of the build before, with none of the four new members, is read, used and written.
+
+Live, with the scripts of E2 (`scripts/experiments/E2-waits-forks-and-turned-back-stops/`), on the built
+plugin:
+
+- `run.py <dir> sonnet KMO`. Case K: the forked session has one call, its own. Case M: Tally's seconds are
+  within 2 of the session's seconds, not 1. Case O: Tally's output, cache reads and cache writes are the
+  `cost-state` record's, and not more.
+- `terminal.py <dir> 20` (it needs `tmux`; without it a person types the same with `terminal.sh`). The cases
+  `permission` and `question`: what Tally added is within 3 seconds of Claude Code's own `turn_duration` for
+  that turn. The case `esc`: no more than 9 seconds. The case `reject`, then `/clear`: the session's end adds
+  no more than 3 seconds.
+- Step 3's `live.py` again, cases B and D: equal to the count by hand, and never more than the record.
+
+Remove the test sessions' files and transcripts afterwards, as in step 3.
+
+**Stop and ask if** a point of 18 to 23 cannot be built as it is written, or a live line does not hold.
+
 ### Step 4. The skill
 
-**Do.** The skill of section 4.
+**Do.** The skill of section 4. And in `README.md`, under a heading of its own, how a member uses Tally in a
+checkout of this repository: `make plugin-dev`, the four commands, and one line that says a member who is
+asked to allow each `tally` command can allow them all (`Bash(tally *)`), so that no `tally` command waits for
+them.
 
 **Done when** a session that is asked to take a work item runs `tally on` unasked, and runs `tally off` when
-it lands it.
+it lands it. And a session that is asked to go from one work item to another runs `tally on` for the new one
+before `tally off` for the old one.
 
 **After step 4 the first version is done.** Stop there. Every later step needs the owner's word.
 
@@ -478,7 +639,10 @@ spans), `internal/harness/watch/usage.go` (no watcher).
    first version; or read the `cost-state` record at a session's end and keep the harness's own total for the
    session beside what was counted on its work items, so that a report shows both and the difference as "on
    no work item"; or spread the difference over the session's work items by their share, which is an
-   allotment and no measurement. The review recommends the second, as part of step 9.
+   allotment and no measurement. The review recommends the second, as part of step 9. The largest of those
+   calls is a compaction's: in a session that was compacted four times in one turn the transcript showed 9
+   percent of the output tokens (E2, case N). And the record's sums go on over a resume and a fork, so the
+   second way has to take the difference from the record before.
 
 1. **How a team sees totals** (step 6). A comment on the work item through `brigade work-item comment`, at
    most one for each session and work item, which changes nothing in Brigade; or one number on a work item
@@ -486,3 +650,15 @@ spans), `internal/harness/watch/usage.go` (no watcher).
 2. **Windows.** The first version is for macOS and Linux.
 3. **Whether Tally is listed in Brigade's marketplace**, by a pinned reference to this repository, once it is
    released.
+4. **Whether `on` follows a session over `/clear`.** Now it does not (section 4, point 24): after `/clear`
+   nothing is on until the model runs `tally on` again, and what the session does until then is on no work
+   item. Two other ways. Carry `on` over, by the parent process of the two hooks: right when the member
+   cleared to go on with the same work, wrong, and silently, when they cleared to start other work. Or tell
+   the model: at the start after a clear Tally prints one line for the model, "the session before this one
+   was on 346", and the model runs `tally on 346` if the work goes on. That would be the first thing a hook
+   of Tally prints. The review recommends leaving it as it is until a member misses the time.
+5. **The time a tool ran after the member allowed it** is taken out of the turn with the wait before it
+   (section 4, point 18): a build of five minutes that the member allowed at a dialog adds nothing. A member
+   who allows such commands by a rule loses nothing. To tell the two apart Tally would have to run at every
+   tool call (`PermissionRequest` and `PostToolUse`, whose `duration_ms` is the tool's own time). The review
+   recommends not doing that.

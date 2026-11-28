@@ -1,0 +1,6 @@
+{
+  "description": "Experiment E2: the first Stop of a turn is turned back with a reason; the Stop that follows is let through.",
+  "hooks": {
+    "Stop": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/turn-back", "args": [], "timeout": 10}]}]
+  }
+}

@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Experiment E2: append one JSON line about a hook call to $TALLY_E2_LOG.
+
+It records field names, ids, sizes, counts and times. It never records a prompt, a reply, a command or a
+file's content. It prints nothing and always exits 0.
+"""
+import glob
+import json
+import os
+import sys
+import time
+
+
+def stats(path):
+    """Sizes and counts of one JSONL file: never its content."""
+    out = {"exists": os.path.isfile(path)}
+    if not out["exists"]:
+        return out
+    ids, last_type, last_ts, types = set(), None, None, {}
+    with open(path, "rb") as f:
+        data = f.read()
+    out["size"] = len(data)
+    for line in data.split(b"\n"):
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        types[rec.get("type")] = types.get(rec.get("type"), 0) + 1
+        if rec.get("timestamp"):
+            last_type, last_ts = rec.get("type"), rec.get("timestamp")
+        msg = rec.get("message") if isinstance(rec.get("message"), dict) else {}
+        if rec.get("type") == "assistant" and msg.get("usage") and msg.get("id"):
+            ids.add(msg["id"])
+    out.update(model_calls=len(ids), last_dated_record_type=last_type, last_dated_record_at=last_ts, record_types=types)
+    return out
+
+
+def snapshot(transcript):
+    snap = {"transcript": stats(transcript) if transcript else {"exists": False}, "subagents": []}
+    if transcript:
+        folder = os.path.join(transcript[: -len(".jsonl")], "subagents")
+        for p in sorted(glob.glob(os.path.join(folder, "agent-*.jsonl"))):
+            s = stats(p)
+            s["name"] = os.path.basename(p)
+            snap["subagents"].append(s)
+    return snap
+
+
+def main():
+    started = time.time()
+    try:
+        doc = json.loads(sys.stdin.read() or "{}")
+    except ValueError:
+        doc = {}
+    sid = doc.get("session_id")
+    entry = {
+        "t": started,
+        "event": doc.get("hook_event_name"),
+        "keys": sorted(doc.keys()),
+        "session_id": sid,
+        "ppid": os.getppid(),
+        "transcript_name": os.path.basename(doc.get("transcript_path") or ""),
+        "transcript_folder": os.path.basename(os.path.dirname(doc.get("transcript_path") or "")),
+        # Short words that say what kind of event it is. No text of a person or of the model.
+        "facts": {k: doc.get(k) for k in ("source", "reason", "stop_hook_active", "agent_id", "agent_type",
+                                          "permission_mode", "tool_name", "notification_type", "trigger",
+                                          "duration_ms", "compact_trigger")
+                  if k in doc and (isinstance(doc[k], (bool, int, float)) or (isinstance(doc[k], str) and len(doc[k]) < 60))},
+        "env_session_is_session_id": os.environ.get("CLAUDE_CODE_SESSION_ID") == sid,
+        "now": snapshot(doc.get("transcript_path")),
+    }
+    details = {}
+    tasks = doc.get("background_tasks")
+    if isinstance(tasks, dict):
+        tasks = list(tasks.values())
+    if isinstance(tasks, list):
+        details["background_tasks"] = [{k: t[k] for k in ("type", "status") if isinstance(t.get(k), str) and len(t[k]) < 40}
+                                       for t in tasks if isinstance(t, dict)]
+    if isinstance(doc.get("prompt"), str):
+        details["prompt_chars"] = len(doc["prompt"])
+        details["prompt_starts_with_a_tag"] = doc["prompt"].lstrip().startswith("<")
+    if isinstance(doc.get("tool_input"), dict):
+        details["tool_input_keys"] = sorted(doc["tool_input"].keys())
+    if isinstance(doc.get("tool_response"), dict):
+        details["tool_response_keys"] = sorted(doc["tool_response"].keys())
+    entry["details"] = details
+    entry["took_s"] = round(time.time() - started, 3)
+    log = os.environ.get("TALLY_E2_LOG")
+    if log:
+        with open(log, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+try:
+    main()
+except Exception as err:  # the experiment must never fail a turn
+    print("tally-e2: " + type(err).__name__, file=sys.stderr)
+sys.exit(0)
