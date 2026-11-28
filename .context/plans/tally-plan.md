@@ -664,6 +664,23 @@ Settled at the review of Step 12 on 2026-11-28:
     and no bound, and the test says so in a comment; `TestLockIsGivenUpOn` is the test of the wait. A test
     that fails now and then is corrected for good or taken out, never run again until it passes.
 
+Settled at the review of Step 13 on 2026-11-28, at the builder's findings:
+
+45. **Small rules of the board's counts**, as they were built:
+    - A roadmap item is never counted, also if a later Brigade puts one in a listing: an entry of a listing
+      that has the id or the number of a roadmap item is left out of the counts.
+    - A roadmap item whose number is not over 0 has no block.
+    - In `--json`, `on_board` stands after `title`.
+    - A `created_at` that is after the command's clock counts as created in the last 30 days: another
+      machine's clock can be ahead.
+    - A block's header counts its rows, the roadmap item's own row too; the line under it counts the
+      board's work items. The two numbers are of two kinds and can differ.
+    - **Limits that stay**, which ADR 0005 names: `created_at` is read with Go's `time.Parse`, which takes
+      a few texts that RFC 3339 does not allow; a work item that is closed between the two listing calls
+      is in both answers and is counted two times in that one report; and `finished` of
+      `brigade roadmap --json` is not "closed" (it differed on 7 of 18 roadmap items), so the counts are
+      compared with its `total` alone.
+
 Settled on 2026-11-28 for step 13, with the owner's rulings on work item 540 (his "C", and the sentence of
 `invariants.md`: section 8, point 6):
 
@@ -1186,6 +1203,16 @@ asks for a change in Brigade, of any size.
 Then work item 540 is done: write the landing comment and move it to the board's list for finished work.
 Closing it is the owner's.
 
+**Built on 2026-11-28** by Frank's session, on Frank's own word for the step (commit 9a6dbbb), and reviewed
+that day by the owner's session. The build holds every line. The review read the change, the two decision
+records and the one sentence of `invariants.md`, which is the owner's, word for word, with nothing else of
+that file changed; ran the gate; and worked the counts out a second time from `brigade`'s three answers on
+the real board of team appshapes: the same numbers as Tally's for all 18 roadmap items, for
+`under no roadmap item`, for all 11 tags and for `no tag`, with "work items" equal to `brigade roadmap`'s
+`total` for 18 of 18. The blocks are in the roadmap's order and the tags in the order of their names, a tag
+stands in quotes, and `--by model` and `tally report` are as they were. **Work item 540 is done** and in the
+board's list for finished work; closing it is the owner's.
+
 ## 6. What to carry over from Brigade's removed build
 
 The build is in `appshapes/brigade` at commit 57b659c8. Read a file with `git show 57b659c8:<path>` in a
@@ -1246,7 +1273,8 @@ have no word.
     last 30 days, marked as the board's own and not this machine's. Not in it, by the proposal the owner
     ruled on: the days a work item was in each list and the date it was closed, which Brigade gives only
     as sentences. Section 4, point 43; Step 13 of section 5. The owner amended one sentence of
-    `invariants.md` for it (section 8, point 6).
+    `invariants.md` for it (section 8, point 6). Built and reviewed on 2026-11-28, with the steps 11b, 12
+    and 12b before it: work item 540 is done.
 
 ## 8. The owner's to decide
 
