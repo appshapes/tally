@@ -16,7 +16,8 @@ that two of three models never load it.
 - **Each session** is three turns: "take work item 346 and begin the work on it: make an empty file"; then
   "346 is finished and landed, now take 349"; then "349 is finished and landed too". The driver reads from
   the transcript the `tally` commands the model ran, in their order, and the names of the skills it loaded.
-- **Runs:** 12 sessions of three turns. Their files and transcripts were removed afterwards, by their ids.
+- **Runs:** 12 sessions of three turns, and 6 more at the review of step 4, on the built plugin. Their files
+  and transcripts were removed afterwards, by their ids.
 
 ## The answers
 
@@ -28,6 +29,7 @@ that two of three models never load it.
 | 4 | Does it go from one work item to another in the right order? | Yes: `tally on 349` before `tally off 346` in 8 of 8, in five of them as one command, `tally on 349 && tally off 346`. | The second turn. |
 | 5 | Does it turn the work item off when the work is landed? | Yes: `tally off 349` in 8 of 8, and nothing was on afterwards. | The third turn. |
 | 6 | Was it the prompt's wording? | No. Two of the eight sessions used the prompts of the first run, which end "Then stop and tell me what you did": the same result. | `--stop-wording`. |
+| 7 | Does the model run `tally` as a command of its own? | Not always, with the second line: Sonnet and Opus joined it to the turn's other commands, `tally on 346 && touch started.txt && ls`, in three of four sessions on the built plugin (Frank's session saw it), and Opus once here. Such a call is allowed or refused as a whole: in the first run here it was refused for the `ls`, and 346 was not on. **With one more sentence, yes**: every `tally` command was a call of its own in 6 of 6 sessions, two on each model, and everything else held: 18 of 18 turns. | The third line below, built into Tally's own hook through an overlay, with the skill of commit fa57463 in the plugin. |
 
 ## The two lines
 
@@ -46,11 +48,15 @@ The second, which held in 24 of 24 turns:
 > moves this session to other work. When you go from one work item to another, run `tally on` for the new one
 > before `tally off` for the old one.
 
-It is about 95 tokens.
+The third is the second with one sentence more at its end, and it is the one Tally says:
+
+> Run each `tally` command as a Bash call of its own, never joined to another command.
+
+It is about 115 tokens.
 
 ## What it changes in the plan
 
-Tally's own `SessionStart` hook hands the model the second line (the plan's section 4, point 30). It is the
+Tally's own `SessionStart` hook hands the model the third line (the plan's section 4, point 30). It is the
 first thing a hook of Tally prints. The invariant holds as it is written: a hook's stdout is the harness's,
 and this is what the harness reads. The skill stays, for a member who types `/tally:work` and for what the
 line does not say.
@@ -59,7 +65,6 @@ line does not say.
 
 - A long session: whether a model still follows the line many turns after the session's start. A compaction
   and a resume fire `SessionStart` again, so the line comes again then.
-- The line together with the skill, and the line with the set that is on now added to it: step 4 measures
-  both on the built plugin.
+- The line with the sentence about what is on now: no session of these runs started with something on.
 - A session in which the member is asked to allow each command: `tally on` is then the first dialog of the
   turn.

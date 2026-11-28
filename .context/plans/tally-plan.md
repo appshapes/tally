@@ -459,15 +459,20 @@ Settled at the review of step 3c on 2026-11-27, for step 4. The evidence is
     - The text is these words and no others:
 
       ```text
-      Tally is installed in this session: it counts the time and the tokens of each work item. When you start work on a work item, first run `tally on <number>` with the Bash tool. Leave it on from turn to turn while the work on it goes on. Run `tally off <number>` only when that work item is finished or landed, or the user moves this session to other work. When you go from one work item to another, run `tally on` for the new one before `tally off` for the old one.
+      Tally is installed in this session: it counts the time and the tokens of each work item. When you start work on a work item, first run `tally on <number>` with the Bash tool. Leave it on from turn to turn while the work on it goes on. Run `tally off <number>` only when that work item is finished or landed, or the user moves this session to other work. When you go from one work item to another, run `tally on` for the new one before `tally off` for the old one. Run each `tally` command as a Bash call of its own, never joined to another command.
       ```
 
+    - The last sentence of the text is the review of step 4's. Without it Sonnet and Opus joined
+      `tally on 346` to the turn's other commands in one call (`tally on 346 && touch … && ls`), which the
+      builder saw. Such a call is allowed or refused as a whole, so a refusal of the other commands leaves the
+      work item off: it happened in E3's first run. With the sentence every `tally` command was a call of its
+      own, in 6 of 6 sessions on the three models.
     - When the session is on one or more work items, one sentence follows it, after a space:
       `It is on now: 346, 349.` After a compaction or a resume the model may no longer know what it turned
       on. With nothing on, nothing follows.
     - It is printed after the hook's reading and turn rule, and also when they failed: then with no
       sentence about what is on.
-    - It costs about 95 tokens at each session start, in the sessions of a member who installed Tally and in
+    - It costs about 115 tokens at each session start, in the sessions of a member who installed Tally and in
       no other. The invariant holds as it is written: a hook's stdout is the harness's, and this is what the
       harness reads.
 31. **A `Stop` with `stop_hook_active` that finds no turn and no `stopped_at`** adds nothing and sets
@@ -712,6 +717,22 @@ live line is E3's `run.py`; step 3's `live.py` gets no case for it.
   `tally off 349`, and nothing is on after it.
 
 **Stop and ask if** a session of the live line does otherwise. Say which model and which turn.
+
+**Built on 2026-11-27** by Frank's session (commit fa57463) and reviewed that day. The build holds every line
+above, and the builder's eighteen turns were all right. It saw one more thing in them, and it is step 4b.
+
+### Step 4b. One more sentence in the line
+
+**Do.** The text of point 30 has a last sentence since the review of step 4: "Run each `tally` command as a
+Bash call of its own, never joined to another command." Put the text of point 30 as it is now into
+`cmd/tally/hook.go` and into its test.
+
+**Done when** `make check` passes, and the live line of step 4 holds again, with one thing more: in each of
+the six sessions every `tally` command is a call of its own. In the driver's output that is an entry of
+`did` that reads `tally: tally on 346`, with nothing after the number.
+
+Then the first version is done: write the landing comment on work item 538 and move it to the board's list
+for finished work. Closing it is the owner's.
 
 **After step 4 the first version is done.** Stop there. Every later step needs the owner's word.
 
