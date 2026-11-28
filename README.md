@@ -33,13 +33,18 @@ tally on 346 349        this session works on 346 and 349 from now on
 tally off 346           it no longer works on 346
 tally                   what this session works on, and what it has added to each
 tally report            every work item this machine has added to: time and tokens
-tally report --by tag   the same in groups: `--by roadmap`, `--by tag` or `--by model`
+tally report --by tag   the same in groups: `--by roadmap`, `--by tag` (both with the board's counts) or `--by model`
 ```
 
 The groups by roadmap item and by tag come from the board of the session's team, which Brigade gives: so
 these two need a session, and a member types `! tally report --by tag` there. A tag is how a team marks a
 project. Outside a session, and for a team with no board, the command prints the plain report and says that
 the groups are missing.
+
+By roadmap item and by tag, the report also shows the board's counts: how many work items each roadmap item
+and each tag has, how many are open, how many are closed, and how many were created in the last 30 days.
+Those lines begin with `on the board`. They count the board's work items for all members. The time and the
+tokens are your machine's, and Tally never adds the two kinds of number together.
 
 When Claude Code asks you to allow a `tally` command, you can allow them all (`Bash(tally *)`), so that no
 `tally` command waits for you. What Tally counts stays on your machine, in `~/.local/state/tally/`.

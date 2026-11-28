@@ -85,6 +85,12 @@ const (
 func theBoard(t *testing.T) *world {
 	w := newWorld(t).withBrigade()
 	w.board(itemsAnswer(open346, open349, open501), itemsAnswer(closed), roadmapAnswer(later, usageRI))
+	return theSums(w)
+}
+
+// theSums gives the machine the rows 300, 344, 346, 349, 501, 777 and "no
+// work item".
+func theSums(w *world) *world {
 	return w.sums("s-1", map[string]*state.Sum{
 		"300":            {Seconds: 600, Models: map[string]reader.Counts{fable: {Calls: 1, Input: 10}}},
 		"344":            {Seconds: 60, Models: map[string]reader.Counts{fable: {Calls: 1, Input: 1}}},
@@ -96,23 +102,28 @@ func theBoard(t *testing.T) *world {
 	})
 }
 
+// counts is the line of a block that has the board's counts.
+func counts(workItems string, open, closed, created int) string {
+	return fmt.Sprintf("  on the board: %s, %d open, %d closed, %d created in the last 30 days\n", workItems, open, closed, created)
+}
+
 const noWorkItemLines = "no work item: 5 min\n" +
 	"  claude-haiku-5-5: 1 calls, input 0, output 7, cache read 0, cache write 0\n"
 
 // By roadmap item, line for line.
 func TestReportByRoadmapItem(t *testing.T) {
 	w := theBoard(t)
-	want := "by roadmap item, on the board of this session's team\n" +
-		"roadmap 520 \"Later\": 1 work item, 10 min\n" +
+	want := "by roadmap item, on the board of this session's team\n" + onBoardLine + "\n" +
+		"roadmap 520 \"Later\": 1 work item, 10 min\n" + counts("1 work item", 0, 1, 0) +
 		"  claude-fable-5-2: 1 calls, input 10, output 0, cache read 0, cache write 0\n" +
 		"  300: 10 min\n" +
-		"roadmap 344 \"Usage\": 3 work items, 6 h 13 min\n" +
+		"roadmap 344 \"Usage\": 3 work items, 6 h 13 min\n" + counts("2 work items", 2, 0, 0) +
 		"  claude-fable-5-2: 6 calls, input 121, output 5, cache read 0, cache write 0\n" +
 		"  claude-haiku-5-5: 1 calls, input 0, output 7, cache read 0, cache write 0\n" +
 		"  344: 1 min\n" +
 		"  346: 1 h 5 min\n" +
 		"  349: 5 h 7 min\n" +
-		"under no roadmap item: 1 work item, 2 min\n" +
+		"under no roadmap item: 1 work item, 2 min\n" + counts("1 work item", 1, 0, 0) +
 		"  501: 2 min\n" +
 		"not on this board: 1 work item, 0 min\n" +
 		"  777: 0 min\n" +
@@ -136,11 +147,11 @@ func TestReportByRoadmapItem(t *testing.T) {
 // a row is in two or more blocks.
 func TestReportByTag(t *testing.T) {
 	w := theBoard(t)
-	server := "tag server: 1 work item, 5 h 7 min\n" +
+	server := "tag \"server\": 1 work item, 5 h 7 min\n" + counts("1 work item", 1, 0, 0) +
 		"  claude-fable-5-2: 2 calls, input 20, output 0, cache read 0, cache write 0\n" +
 		"  claude-haiku-5-5: 1 calls, input 0, output 7, cache read 0, cache write 0\n" +
 		"  349: 5 h 7 min\n"
-	rest := "no tag: 1 work item, 2 min\n" +
+	rest := "no tag: 1 work item, 2 min\n" + counts("1 work item", 1, 0, 0) +
 		"  501: 2 min\n" +
 		"roadmap items: 1 work item, 1 min\n" +
 		"  claude-fable-5-2: 1 calls, input 1, output 0, cache read 0, cache write 0\n" +
@@ -148,13 +159,13 @@ func TestReportByTag(t *testing.T) {
 		"not on this board: 1 work item, 0 min\n" +
 		"  777: 0 min\n" +
 		noWorkItemLines
-	want := "by tag, on the board of this session's team\n" +
-		"tag brigade: 2 work items, 6 h 12 min\n" +
+	want := "by tag, on the board of this session's team\n" + onBoardLine + "\n" +
+		"tag \"brigade\": 2 work items, 6 h 12 min\n" + counts("2 work items", 2, 0, 0) +
 		"  claude-fable-5-2: 5 calls, input 120, output 5, cache read 0, cache write 0\n" +
 		"  claude-haiku-5-5: 1 calls, input 0, output 7, cache read 0, cache write 0\n" +
 		"  346: 1 h 5 min\n" +
 		"  349: 5 h 7 min\n" +
-		"tag cavalry: 1 work item, 10 min\n" +
+		"tag \"cavalry\": 1 work item, 10 min\n" + counts("1 work item", 0, 1, 0) +
 		"  claude-fable-5-2: 1 calls, input 10, output 0, cache read 0, cache write 0\n" +
 		"  300: 10 min\n" +
 		server + rest +
@@ -170,11 +181,11 @@ func TestReportByTag(t *testing.T) {
 	// nothing.
 	one := strings.Replace(open349, `["brigade","server"]`, `["server","server","\u0007"," "]`, 1)
 	w.board(itemsAnswer(open346, one, open501), itemsAnswer(closed), roadmapAnswer(later, usageRI))
-	want = "by tag, on the board of this session's team\n" +
-		"tag brigade: 1 work item, 1 h 5 min\n" +
+	want = "by tag, on the board of this session's team\n" + onBoardLine + "\n" +
+		"tag \"brigade\": 1 work item, 1 h 5 min\n" + counts("1 work item", 1, 0, 0) +
 		"  claude-fable-5-2: 3 calls, input 100, output 5, cache read 0, cache write 0\n" +
 		"  346: 1 h 5 min\n" +
-		"tag cavalry: 1 work item, 10 min\n" +
+		"tag \"cavalry\": 1 work item, 10 min\n" + counts("1 work item", 0, 1, 0) +
 		"  claude-fable-5-2: 1 calls, input 10, output 0, cache read 0, cache write 0\n" +
 		"  300: 10 min\n" +
 		server + rest + lastLine + "\n"
@@ -183,7 +194,7 @@ func TestReportByTag(t *testing.T) {
 	}
 	// A work item whose tags are all empty when they are cleaned has no tag.
 	w.board(itemsAnswer(strings.Replace(open346, `["brigade"]`, `["\u0007","  "]`, 1)), itemsAnswer(), roadmapAnswer())
-	if got := w.ok("report", "--by", "tag"); !strings.Contains(got, "no tag: 1 work item, 1 h 5 min\n") || strings.Contains(got, "\ntag ") {
+	if got := w.ok("report", "--by", "tag"); !strings.Contains(got, "no tag: 1 work item, 1 h 5 min\n"+counts("1 work item", 1, 0, 0)) || strings.Contains(got, "\ntag ") {
 		t.Fatalf("with tags that are empty:\n%s", got)
 	}
 }
@@ -196,14 +207,14 @@ func TestRoadmapNumberThatTheRoadmapDoesNotHave(t *testing.T) {
 	w.board(itemsAnswer(open346, `{"id":"w600","number":600,"roadmap":999}`, `{"id":"w601","number":601,"roadmap":1000}`, `{"id":"w602","number":602,"roadmap":999}`),
 		itemsAnswer(), roadmapAnswer(usageRI, `{"id":"r700","number":700}`, `{"id":"r701","number":701,"title":"\u0007 "}`))
 	w.sums("s-1", map[string]*state.Sum{"346": {Seconds: 60}, "600": {Seconds: 120}, "601": {Seconds: 180}, "602": {Seconds: 240}, "700": {Seconds: 300}, "701": {Seconds: 360}})
-	want := "by roadmap item, on the board of this session's team\n" +
-		"roadmap 344 \"Usage\": 1 work item, 1 min\n  346: 1 min\n" +
+	want := "by roadmap item, on the board of this session's team\n" + onBoardLine + "\n" +
+		"roadmap 344 \"Usage\": 1 work item, 1 min\n" + counts("1 work item", 1, 0, 0) + "  346: 1 min\n" +
 		// A roadmap item with no title, and one whose title is empty when it is cleaned.
-		"roadmap 700: 1 work item, 5 min\n  700: 5 min\n" +
-		"roadmap 701: 1 work item, 6 min\n  701: 6 min\n" +
+		"roadmap 700: 1 work item, 5 min\n" + counts("0 work items", 0, 0, 0) + "  700: 5 min\n" +
+		"roadmap 701: 1 work item, 6 min\n" + counts("0 work items", 0, 0, 0) + "  701: 6 min\n" +
 		// By number, not by text: 999 comes before 1000.
-		"roadmap 999: 2 work items, 6 min\n  600: 2 min\n  602: 4 min\n" +
-		"roadmap 1000: 1 work item, 3 min\n  601: 3 min\n" +
+		"roadmap 999: 2 work items, 6 min\n" + counts("2 work items", 2, 0, 0) + "  600: 2 min\n  602: 4 min\n" +
+		"roadmap 1000: 1 work item, 3 min\n" + counts("1 work item", 1, 0, 0) + "  601: 3 min\n" +
 		lastLine + "\n"
 	if got := w.ok("report", "--by", "roadmap"); got != want {
 		t.Fatalf("report --by roadmap printed:\n%s\nwant:\n%s", got, want)
@@ -316,15 +327,17 @@ func TestRowsAreMatchedByID(t *testing.T) {
 	// an id that the board does not have.
 	w.sums("s-1", map[string]*state.Sum{"346": {ID: "w346", Seconds: 60}, "349": {ID: "r344", Seconds: 180}, "344": {ID: "other", Seconds: 240}})
 	w.sums("s-2", map[string]*state.Sum{"346": {ID: "zzzz", Seconds: 120}})
-	want := "by roadmap item, on the board of this session's team\n" +
-		"roadmap 344 \"Usage\": 2 work items, 4 min\n  346 (id w346): 1 min\n  349: 3 min\n" +
+	want := "by roadmap item, on the board of this session's team\n" + onBoardLine + "\n" +
+		"roadmap 344 \"Usage\": 2 work items, 4 min\n" + counts("2 work items", 2, 0, 0) + "  346 (id w346): 1 min\n  349: 3 min\n" +
 		"not on this board: 2 work items, 6 min\n  344: 4 min\n  346 (id zzzz): 2 min\n" +
 		lastLine + "\n"
 	if got := w.ok("report", "--by", "roadmap"); got != want {
 		t.Fatalf("report --by roadmap printed:\n%s\nwant:\n%s", got, want)
 	}
-	want = "by tag, on the board of this session's team\n" +
-		"tag brigade: 1 work item, 1 min\n  346 (id w346): 1 min\n" +
+	want = "by tag, on the board of this session's team\n" + onBoardLine + "\n" +
+		"tag \"brigade\": 1 work item, 1 min\n" + counts("2 work items", 2, 0, 0) + "  346 (id w346): 1 min\n" +
+		// The tag of 349 has no row: the row of 349 has a roadmap item's id.
+		"tag \"server\": nothing counted\n" + counts("1 work item", 1, 0, 0) +
 		"roadmap items: 1 work item, 3 min\n  349: 3 min\n" +
 		"not on this board: 2 work items, 6 min\n  344: 4 min\n  346 (id zzzz): 2 min\n" +
 		lastLine + "\n"
@@ -336,7 +349,7 @@ func TestRowsAreMatchedByID(t *testing.T) {
 	n := newWorld(t).withBrigade()
 	n.board(itemsAnswer(open346), itemsAnswer(), roadmapAnswer(usageRI))
 	n.sums("s-1", map[string]*state.Sum{"346": {Seconds: 60}})
-	if got := n.ok("report", "--by", "roadmap"); !strings.Contains(got, "roadmap 344 \"Usage\": 1 work item, 1 min\n  346: 1 min\n") {
+	if got := n.ok("report", "--by", "roadmap"); !strings.Contains(got, "roadmap 344 \"Usage\": 1 work item, 1 min\n"+counts("1 work item", 1, 0, 0)+"  346: 1 min\n") {
 		t.Fatalf("a row with no id:\n%s", got)
 	}
 }
@@ -360,11 +373,11 @@ func TestTitleAndTagAreCleaned(t *testing.T) {
 	// A space where the line feed was, the escape character and the
 	// right-to-left override gone, `'` for the `"`, and cut at 80.
 	wantTitle := "A B CD 'q' " + strings.Repeat("x", 69) + "..."
-	if got, want := w.ok("report", "--by", "roadmap"), "by roadmap item, on the board of this session's team\nroadmap 344 \""+wantTitle+"\": 1 work item, 1 min\n  346: 1 min\n"+lastLine+"\n"; got != want {
+	if got, want := w.ok("report", "--by", "roadmap"), byRoadmapLine+"\n"+onBoardLine+"\nroadmap 344 \""+wantTitle+"\": 1 work item, 1 min\n"+counts("1 work item", 1, 0, 0)+"  346: 1 min\n"+lastLine+"\n"; got != want {
 		t.Fatalf("report --by roadmap printed:\n%q\nwant:\n%q", got, want)
 	}
 	wantTag := strings.Repeat("t", 30) + strings.Repeat("u", 10) + "..."
-	if got, want := w.ok("report", "--by", "tag"), "by tag, on the board of this session's team\ntag "+wantTag+": 1 work item, 1 min\n  346: 1 min\n"+lastLine+"\n"; got != want {
+	if got, want := w.ok("report", "--by", "tag"), byTagLine+"\n"+onBoardLine+"\ntag \""+wantTag+"\": 1 work item, 1 min\n"+counts("1 work item", 1, 0, 0)+"  346: 1 min\n"+lastLine+"\n"; got != want {
 		t.Fatalf("report --by tag printed:\n%q\nwant:\n%q", got, want)
 	}
 	doc, _ := w.byJSON("roadmap")
@@ -379,10 +392,10 @@ func TestTitleAndTagAreCleaned(t *testing.T) {
 	w.board(itemsAnswer(`{"id":"w346","number":346,"roadmap":344,"tags":[" brigade"]}`, `{"id":"w349","number":349,"roadmap":344,"tags":["brigade\t"]}`), itemsAnswer(),
 		roadmapAnswer(`{"id":"r344","number":344,"title":"  Usage\n"}`))
 	w.sums("s-1", map[string]*state.Sum{"346": {Seconds: 60}, "349": {Seconds: 120}})
-	if got, want := w.ok("report", "--by", "tag"), byTagLine+"\ntag brigade: 2 work items, 3 min\n  346: 1 min\n  349: 2 min\n"+lastLine+"\n"; got != want {
+	if got, want := w.ok("report", "--by", "tag"), byTagLine+"\n"+onBoardLine+"\ntag \"brigade\": 2 work items, 3 min\n"+counts("2 work items", 2, 0, 0)+"  346: 1 min\n  349: 2 min\n"+lastLine+"\n"; got != want {
 		t.Fatalf("report --by tag printed:\n%q\nwant:\n%q", got, want)
 	}
-	if got := w.ok("report", "--by", "roadmap"); !strings.HasPrefix(got, byRoadmapLine+"\nroadmap 344 \"Usage\": 2 work items, 3 min\n") {
+	if got := w.ok("report", "--by", "roadmap"); !strings.HasPrefix(got, byRoadmapLine+"\n"+onBoardLine+"\nroadmap 344 \"Usage\": 2 work items, 3 min\n") {
 		t.Fatalf("report --by roadmap printed:\n%q", got)
 	}
 	for text, want := range map[string]string{
@@ -577,25 +590,28 @@ func TestReportByAsJSON(t *testing.T) {
 	row346 := `{"number":346,"id":"w346","seconds":60,"models":` + counts + `}`
 	row501 := `{"number":501,"id":"","seconds":5,"models":{}}`
 	rows := `"rows":[` + row346 + `,` + row501 + `,{"number":null,"id":"","seconds":30,"models":{}}]`
+	// Each of the four groups has one open work item of the board.
+	one := `"on_board":{"work_items":1,"open":1,"closed":0,"created_last_30_days":0},`
 	want := `{"by":"roadmap","board":true,"groups":[` +
-		`{"kind":"roadmap","key":"344","title":"Usage","seconds":60,"models":` + counts + `,"rows":[` + row346 + `]},` +
-		`{"kind":"other","key":"none","title":"","seconds":5,"models":{},"rows":[` + row501 + `]}],` + rows + "}\n"
+		`{"kind":"roadmap","key":"344","title":"Usage",` + one + `"seconds":60,"models":` + counts + `,"rows":[` + row346 + `]},` +
+		`{"kind":"other","key":"none","title":"",` + one + `"seconds":5,"models":{},"rows":[` + row501 + `]}],` + rows + "}\n"
 	if got := w.ok("report", "--by", "roadmap", "--json"); got != want {
 		t.Fatalf("report --by roadmap --json printed:\n%s\nwant:\n%s", got, want)
 	}
 	want = `{"by":"tag","board":true,"groups":[` +
-		`{"kind":"tag","key":"none","title":"","seconds":60,"models":` + counts + `,"rows":[` + row346 + `]},` +
-		`{"kind":"other","key":"none","title":"","seconds":5,"models":{},"rows":[` + row501 + `]}],` + rows + "}\n"
+		`{"kind":"tag","key":"none","title":"",` + one + `"seconds":60,"models":` + counts + `,"rows":[` + row346 + `]},` +
+		`{"kind":"other","key":"none","title":"",` + one + `"seconds":5,"models":{},"rows":[` + row501 + `]}],` + rows + "}\n"
 	if got := w.ok("report", "--by", "tag", "--json"); got != want {
 		t.Fatalf("report --by tag --json printed:\n%s\nwant:\n%s", got, want)
 	}
-	// A board with nothing counted on it: no group, and no line but the first and the last.
+	// A board with nothing counted on it: each block has the board's counts
+	// and nothing of this machine.
 	empty := newWorld(t).withBrigade().board(itemsAnswer(open346), itemsAnswer(), roadmapAnswer(usageRI))
-	if got := empty.ok("report", "--by", "tag", "--json"); got != `{"by":"tag","board":true,"groups":[],"rows":[]}`+"\n" {
+	if got := empty.ok("report", "--by", "tag", "--json"); got != `{"by":"tag","board":true,"groups":[{"kind":"tag","key":"brigade","title":"",`+one+`"seconds":0,"models":{},"rows":[]}],"rows":[]}`+"\n" {
 		t.Fatalf("with nothing counted: %s", got)
 	}
-	if got := empty.ok("report", "--by", "roadmap"); got != byRoadmapLine+"\n"+lastLine+"\n" {
-		t.Fatalf("with nothing counted: %q", got)
+	if got, want := empty.ok("report", "--by", "roadmap"), byRoadmapLine+"\n"+onBoardLine+"\nroadmap 344 \"Usage\": nothing counted\n  on the board: 1 work item, 1 open, 0 closed, 0 created in the last 30 days\n"+lastLine+"\n"; got != want {
+		t.Fatalf("with nothing counted: %q, want %q", got, want)
 	}
 }
 

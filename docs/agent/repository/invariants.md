@@ -16,8 +16,9 @@ A change to any rule here is the owner's alone.
   whose figure it is.
 - **Sharing is off unless a member turns it on.** With it off, Tally writes only in its own data directory and
   sends nothing anywhere.
-- **It measures; the model does not estimate.** Every count comes from the harness's own records. The session
-  says which work items a turn was for, and nothing else.
+- **It measures; the model does not estimate.** Every count of time and tokens comes from the harness's own
+  records. A report may also show how many work items the board has, taken from `brigade` as released and
+  marked as the board's. The session says which work items a turn was for, and nothing else.
 - **What it reads.** The transcript a hook is handed, and the subagent files of the same session beside it.
   Never a harness's auth file, never `$CLAUDE_CONFIG_DIR/sessions/*.key`, never another session's files.
   Never hardcode `~/.claude`: use `CLAUDE_CONFIG_DIR`, and `~/.claude` only when it is unset.

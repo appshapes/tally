@@ -6,16 +6,23 @@ package main
 // line gives the session that runs the command: the board of the
 // session's team. Outside a session there is no board.
 //
-// The plan (.context/plans/tally-plan.md, section 4, point 34) has the
-// rules, and docs/decisions/0004 has why Tally reads the board for this.
+// The reports by roadmap item and by tag also show the board's own counts:
+// how many work items a roadmap item and a tag have, for all members. They
+// are marked as the board's and are never added to this machine's numbers.
+//
+// The plan (.context/plans/tally-plan.md, section 4, points 34 and 43) has
+// the rules. docs/decisions/0004 has why Tally reads the board for this,
+// and docs/decisions/0005 why a report shows the board's counts.
 
 import (
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
 	"math"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/appshapes/tally/internal/reader"
@@ -28,6 +35,7 @@ const (
 	byRoadmapLine   = "by roadmap item, on the board of this session's team"
 	byTagLine       = "by tag, on the board of this session's team"
 	byModelLine     = "by model"
+	onBoardLine     = `time and tokens are this machine's; the lines "on the board" count the board's work items, for all members`
 	severalTagsLine = "a work item with several tags is in several blocks: the tag blocks do not add up"
 	noBoardLine     = "tally: brigade gave no board; the groups are missing"
 )
@@ -38,6 +46,10 @@ const (
 	maxTitle = 80
 	maxTag   = 40
 )
+
+// createdDays is the number of days of "created in the last 30 days". It
+// is fixed: no option changes it.
+const createdDays = 30
 
 // The keys of the groups that are no roadmap item's and no tag's.
 const (
@@ -55,6 +67,46 @@ type boardWorkItem struct {
 	// Roadmap is the number of the roadmap item the work item is under,
 	// and nil when it is under none.
 	Roadmap *int64 `json:"roadmap"`
+	// CreatedAt is a time as RFC 3339 text. It is kept as it came, so that
+	// one that is no text does not lose the board.
+	CreatedAt jsontext.Value `json:"created_at"`
+
+	// open is true for a work item of the first answer, the open ones.
+	open bool
+}
+
+// under gives the number of the roadmap item the work item is under, and
+// 0 when it is under none.
+func (item boardWorkItem) under() int64 {
+	if item.Roadmap == nil {
+		return 0
+	}
+	return *item.Roadmap
+}
+
+// tags gives the work item's tags as they are printed, each one time. A
+// tag that is empty when it is cleaned is passed over.
+func (item boardWorkItem) tags() []string {
+	var tags []string
+	seen := map[string]bool{}
+	for _, tag := range item.Tags {
+		if tag = clean(tag, maxTag); tag != "" && !seen[tag] {
+			seen[tag] = true
+			tags = append(tags, tag)
+		}
+	}
+	return tags
+}
+
+// createdSince says that the work item's created_at is a time, and not
+// before the time given.
+func (item boardWorkItem) createdSince(since time.Time) bool {
+	var text string
+	if len(item.CreatedAt) == 0 || json.Unmarshal(item.CreatedAt, &text) != nil {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339, text)
+	return err == nil && !at.Before(since)
 }
 
 // boardRoadmapItem is what Tally reads of a roadmap item.
@@ -76,7 +128,7 @@ type board struct {
 // no board: no brigade on PATH, a call that does not end in time, or an
 // answer that is not JSON with `"ok": true` and its list.
 func (a app) board() (b board, ok bool) {
-	for _, args := range [][]string{{"work-item", "list", "--all", "--json"}, {"work-item", "list", "--closed", "--json"}} {
+	for i, args := range [][]string{{"work-item", "list", "--all", "--json"}, {"work-item", "list", "--closed", "--json"}} {
 		var answer struct {
 			OK     *bool `json:"ok"`
 			Result struct {
@@ -87,7 +139,10 @@ func (a app) board() (b board, ok bool) {
 		if !found || !inTime || json.Unmarshal(out, &answer) != nil || answer.OK == nil || !*answer.OK || answer.Result.Items == nil {
 			return board{}, false
 		}
-		b.work = append(b.work, *answer.Result.Items...)
+		for _, item := range *answer.Result.Items {
+			item.open = i == 0
+			b.work = append(b.work, item)
+		}
 	}
 	var answer struct {
 		OK     *bool `json:"ok"`
@@ -135,18 +190,7 @@ func (b board) places(rows []state.Row) []place {
 		keep(item.ID, item.Number, place{onBoard: true, roadmapItem: true, roadmap: item.Number})
 	}
 	for _, item := range b.work {
-		p := place{onBoard: true}
-		if item.Roadmap != nil {
-			p.roadmap = *item.Roadmap
-		}
-		seen := map[string]bool{}
-		for _, tag := range item.Tags {
-			if tag = clean(tag, maxTag); tag != "" && !seen[tag] {
-				seen[tag] = true
-				p.tags = append(p.tags, tag)
-			}
-		}
-		keep(item.ID, item.Number, p)
+		keep(item.ID, item.Number, place{onBoard: true, roadmap: item.under(), tags: item.tags()})
 	}
 	places := make([]place, len(rows))
 	for i, row := range rows {
@@ -159,6 +203,24 @@ func (b board) places(rows []state.Row) []place {
 		}
 	}
 	return places
+}
+
+// counted gives the work items that the board's counts are of: every entry
+// of the two listings. A roadmap item is never counted as a work item. So
+// an entry that has the id or the number of a roadmap item is left out.
+// Brigade puts no roadmap item in a listing.
+func (b board) counted() []boardWorkItem {
+	ids, numbers := map[string]bool{}, map[int64]bool{}
+	for _, item := range b.roadmap {
+		ids[item.ID], numbers[item.Number] = item.ID != "", item.Number > 0
+	}
+	var work []boardWorkItem
+	for _, item := range b.work {
+		if !ids[item.ID] && !numbers[item.Number] {
+			work = append(work, item)
+		}
+	}
+	return work
 }
 
 // clean makes a teammate's words safe to print, because a model reads the
@@ -202,7 +264,10 @@ type group struct {
 	// or one of `none`, `roadmap_items` and `not_on_board`.
 	Key string `json:"key"`
 	// Title is the roadmap item's printed title, or empty.
-	Title   string                   `json:"title"`
+	Title string `json:"title"`
+	// OnBoard has the board's own counts for the group, and is nil for a
+	// group that has none.
+	OnBoard *onBoard                 `json:"on_board,omitzero"`
 	Seconds int64                    `json:"seconds"`
 	Models  map[string]reader.Counts `json:"models"`
 	Rows    []state.Row              `json:"rows"`
@@ -211,8 +276,38 @@ type group struct {
 	names []string
 }
 
+// onBoard is what the board says about a set of its work items, for all
+// members. These numbers are not this machine's.
+type onBoard struct {
+	WorkItems int `json:"work_items"`
+	Open      int `json:"open"`
+	Closed    int `json:"closed"`
+	Created   int `json:"created_last_30_days"`
+}
+
 func newGroup(kind, key, title string) *group {
 	return &group{Kind: kind, Key: key, Title: title, Models: map[string]reader.Counts{}, Rows: []state.Row{}}
+}
+
+// newCounted is a group that has the board's counts.
+func newCounted(kind, key, title string) *group {
+	g := newGroup(kind, key, title)
+	g.OnBoard = &onBoard{}
+	return g
+}
+
+// count adds a work item of the board to the group's counts. since is the
+// time 30 days before the command's clock.
+func (g *group) count(item boardWorkItem, since time.Time) {
+	g.OnBoard.WorkItems++
+	if item.open {
+		g.OnBoard.Open++
+	} else {
+		g.OnBoard.Closed++
+	}
+	if item.createdSince(since) {
+		g.OnBoard.Created++
+	}
 }
 
 // add adds a row to the group. As a count does, the seconds stop at the
@@ -237,7 +332,7 @@ func (g *group) header() string {
 	case g.Kind == "roadmap":
 		return "roadmap " + g.Key
 	case g.Kind == "tag":
-		return "tag " + g.Key
+		return `tag "` + g.Key + `"`
 	case g.Key == keyRoadmapItems:
 		return "roadmap items"
 	case g.Key == keyNotOnBoard:
@@ -246,36 +341,46 @@ func (g *group) header() string {
 	return ""
 }
 
-// byRoadmap puts the rows in the blocks of the report by roadmap item, in
-// the order they are printed: one for each roadmap item that has a row, in
-// the roadmap's order; then, by number, one for each roadmap number that a
-// work item names and the roadmap does not have; then the rows under no
-// roadmap item, and the rows that are not on this board.
-func byRoadmap(b board, rows []state.Row, names []string) []*group {
+// byRoadmap makes the blocks of the report by roadmap item, in the order
+// they are printed: one for each roadmap item, in the roadmap's order;
+// then, by number, one for each roadmap number that a work item names and
+// the roadmap does not have; then the work items under no roadmap item,
+// and the rows that are not on this board. Each block but the last has the
+// board's counts of the work items under it, and never of the roadmap
+// item itself. A number of the board is over 0: a roadmap item with
+// another number has no block.
+func byRoadmap(b board, rows []state.Row, names []string, since time.Time) []*group {
 	listed := map[int64]*group{}
 	var groups []*group
 	for _, item := range b.roadmap {
-		if listed[item.Number] == nil {
-			listed[item.Number] = newGroup("roadmap", strconv.FormatInt(item.Number, 10), clean(item.Title, maxTitle))
+		if item.Number > 0 && listed[item.Number] == nil {
+			listed[item.Number] = newCounted("roadmap", strconv.FormatInt(item.Number, 10), clean(item.Title, maxTitle))
 			groups = append(groups, listed[item.Number])
 		}
 	}
 	notListed := map[int64]*group{}
-	none, notOnBoard := newGroup("other", keyNone, ""), newGroup("other", keyNotOnBoard, "")
+	none, notOnBoard := newCounted("other", keyNone, ""), newGroup("other", keyNotOnBoard, "")
+	under := func(roadmap int64) *group {
+		switch {
+		case roadmap == 0:
+			return none
+		case listed[roadmap] != nil:
+			return listed[roadmap]
+		case notListed[roadmap] == nil:
+			notListed[roadmap] = newCounted("roadmap", strconv.FormatInt(roadmap, 10), "")
+		}
+		return notListed[roadmap]
+	}
+	for _, item := range b.counted() {
+		under(item.under()).count(item, since)
+	}
 	for i, p := range b.places(rows) {
 		switch {
 		case rows[i].Number == nil:
 		case !p.onBoard:
 			notOnBoard.add(rows[i], names[i])
-		case p.roadmap == 0:
-			none.add(rows[i], names[i])
-		case listed[p.roadmap] != nil:
-			listed[p.roadmap].add(rows[i], names[i])
 		default:
-			if notListed[p.roadmap] == nil {
-				notListed[p.roadmap] = newGroup("roadmap", strconv.FormatInt(p.roadmap, 10), "")
-			}
-			notListed[p.roadmap].add(rows[i], names[i])
+			under(p.roadmap).add(rows[i], names[i])
 		}
 	}
 	numbers := make([]int64, 0, len(notListed))
@@ -286,17 +391,32 @@ func byRoadmap(b board, rows []state.Row, names []string) []*group {
 	for _, number := range numbers {
 		groups = append(groups, notListed[number])
 	}
-	return withRows(append(groups, none, notOnBoard))
+	return printed(append(groups, none, notOnBoard))
 }
 
-// byTag puts the rows in the blocks of the report by tag, in the order
-// they are printed: one for each tag that has a row, in the order of the
-// tags' names; then the work items of this board with no tag, the roadmap
-// items, and the rows that are not on this board. several says that a row
-// is in two or more blocks.
-func byTag(b board, rows []state.Row, names []string) (groups []*group, several bool) {
+// byTag makes the blocks of the report by tag, in the order they are
+// printed: one for each tag of the board, in the order of the tags' names;
+// then the work items of this board with no tag, the roadmap items, and
+// the rows that are not on this board. The first two kinds have the
+// board's counts. several says that a row is in two or more blocks.
+func byTag(b board, rows []state.Row, names []string, since time.Time) (groups []*group, several bool) {
 	tags := map[string]*group{}
-	none, roadmapItems, notOnBoard := newGroup("other", keyNone, ""), newGroup("other", keyRoadmapItems, ""), newGroup("other", keyNotOnBoard, "")
+	none, roadmapItems, notOnBoard := newCounted("other", keyNone, ""), newGroup("other", keyRoadmapItems, ""), newGroup("other", keyNotOnBoard, "")
+	of := func(tag string) *group {
+		if tags[tag] == nil {
+			tags[tag] = newCounted("tag", tag, "")
+		}
+		return tags[tag]
+	}
+	for _, item := range b.counted() {
+		own := item.tags()
+		if len(own) == 0 {
+			none.count(item, since)
+		}
+		for _, tag := range own {
+			of(tag).count(item, since)
+		}
+	}
 	for i, p := range b.places(rows) {
 		switch {
 		case rows[i].Number == nil:
@@ -309,10 +429,7 @@ func byTag(b board, rows []state.Row, names []string) (groups []*group, several 
 		default:
 			several = several || len(p.tags) > 1
 			for _, tag := range p.tags {
-				if tags[tag] == nil {
-					tags[tag] = newGroup("tag", tag, "")
-				}
-				tags[tag].add(rows[i], names[i])
+				of(tag).add(rows[i], names[i])
 			}
 		}
 	}
@@ -324,14 +441,16 @@ func byTag(b board, rows []state.Row, names []string) (groups []*group, several 
 	for _, key := range keys {
 		groups = append(groups, tags[key])
 	}
-	return withRows(append(groups, none, roadmapItems, notOnBoard)), several
+	return printed(append(groups, none, roadmapItems, notOnBoard)), several
 }
 
-// withRows leaves out the groups that have no row.
-func withRows(groups []*group) []*group {
+// printed leaves out the groups that are not printed. A roadmap item's
+// group and a tag's are always printed. Each of the others is printed when
+// it has a row, or when the board has a work item for it.
+func printed(groups []*group) []*group {
 	kept := []*group{}
 	for _, g := range groups {
-		if len(g.Rows) > 0 {
+		if g.Kind != "other" || len(g.Rows) > 0 || g.OnBoard != nil && g.OnBoard.WorkItems > 0 {
 			kept = append(kept, g)
 		}
 	}
@@ -363,12 +482,13 @@ func (a app) reportBy(by string, asJSON bool) int {
 	}
 	names := rowNames(rows)
 	firstLine, several := byRoadmapLine, false
+	since := a.now().Add(-createdDays * 24 * time.Hour)
 	var groups []*group
 	if by == "tag" {
 		firstLine = byTagLine
-		groups, several = byTag(b, rows, names)
+		groups, several = byTag(b, rows, names, since)
 	} else {
-		groups = byRoadmap(b, rows, names)
+		groups = byRoadmap(b, rows, names, since)
 	}
 	if asJSON {
 		return a.printJSON(struct {
@@ -379,6 +499,7 @@ func (a app) reportBy(by string, asJSON bool) int {
 		}{by, true, groups, rows})
 	}
 	fmt.Fprintln(a.stdout, firstLine)
+	fmt.Fprintln(a.stdout, onBoardLine)
 	for _, g := range groups {
 		header := g.header()
 		switch {
@@ -388,11 +509,14 @@ func (a app) reportBy(by string, asJSON bool) int {
 		default:
 			header = "under no roadmap item"
 		}
-		count := strconv.Itoa(len(g.Rows)) + " work items"
-		if len(g.Rows) == 1 {
-			count = "1 work item"
+		if len(g.Rows) == 0 {
+			fmt.Fprintf(a.stdout, "%s: nothing counted\n", header)
+		} else {
+			fmt.Fprintf(a.stdout, "%s: %s, %s\n", header, workItems(len(g.Rows)), duration(g.Seconds))
 		}
-		fmt.Fprintf(a.stdout, "%s: %s, %s\n", header, count, duration(g.Seconds))
+		if c := g.OnBoard; c != nil {
+			fmt.Fprintf(a.stdout, "  on the board: %s, %d open, %d closed, %d created in the last %d days\n", workItems(c.WorkItems), c.Open, c.Closed, c.Created, createdDays)
+		}
 		a.printModels(g.Models)
 		for i, row := range g.Rows {
 			fmt.Fprintf(a.stdout, "  %s: %s\n", g.names[i], duration(row.Seconds))
@@ -408,6 +532,14 @@ func (a app) reportBy(by string, asJSON bool) int {
 	}
 	fmt.Fprintln(a.stdout, lastLine)
 	return exitOK
+}
+
+// workItems is a count of work items as it is printed.
+func workItems(n int) string {
+	if n == 1 {
+		return "1 work item"
+	}
+	return strconv.Itoa(n) + " work items"
 }
 
 // reportByModel prints one line for each model, with the counts of all
