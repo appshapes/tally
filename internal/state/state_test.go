@@ -471,8 +471,15 @@ func TestFilesArePrivateAndNoSymlinkIsFollowed(t *testing.T) {
 	}
 }
 
-// Two writers at once lose nothing.
+// Writers at once lose nothing. The test holds that rule and no time (the
+// plan's point 44). On a machine under heavy load a writer can wait for
+// the lock for more than the product's five seconds. That is no lost
+// write. So a writer waits two minutes here: the wait catches a hang and
+// is no bound. TestLockIsGivenUpOn is the test of the wait.
 func TestWritersAtOnceLoseNothing(t *testing.T) {
+	wait := lockWait
+	lockWait = 2 * time.Minute
+	defer func() { lockWait = wait }()
 	d, _ := dirIn(t)
 	const writers, each = 8, 25
 	var wg sync.WaitGroup
