@@ -489,7 +489,7 @@ continue."). Where one of them differs from a sentence elsewhere in this section
     boards of two teams, and both can have a work item 346: the two were added to one line, with no sign.
     The reviewing session found it on 2026-11-28, when the builder asked which board a report groups by.
     - `Sum` gets a member `"id"`, left out of the file when it is empty. In a session's file `sums` stays
-      keyed by the number: one session is in one directory, and so on one board.
+      keyed by the number: one session is of one team, and so on one board.
     - When Tally adds seconds or counts to the sum of a work item that is on, and the sum has no id, the sum
       takes the id that the work item has in `on`, when that one is not empty.
     - When `tally on` gives a work item an id (a new entry of `on`, or an entry that had none), the session's
@@ -549,17 +549,25 @@ continue."). Where one of them differs from a sentence elsewhere in this section
       JSON, an answer cut at the cap): there is no board. Then the command prints what `tally report`
       prints, byte for byte, and on stderr the one line
       `tally: brigade gave no board; the groups are missing`, and exits 0.
-    - **Which rows are of this board.** The board is the one of the directory where the command runs. A
-      row with an id is of this board when a work item or a roadmap item of the answers has that id. A row
-      with no id is of this board when one of them has its number. Every other row, but "no work item",
-      is "not on this board".
-    - **By roadmap item.** The first line is `by roadmap item, on the board of this directory`. Then one
+    - **Which board.** The board is the one that `brigade` gives the session that runs the command: the
+      board of the session's team, which is the team of the directory the session started in, whatever
+      the directory of the command. Outside a session there is no board: `brigade work-item` answers
+      `"ok": false` with the code `config`, because it finds its session through `CLAUDE_PID`. So the
+      groups need a session: the model runs the command, or a member types `! tally report --by tag`
+      there. (Until the build of Step 12 this point said "the board of the directory where the command
+      runs". The builder measured it on Brigade 0.62.0 and the review saw the same: from an empty
+      directory inside a session the answer is the session's board, and with the session's variables
+      taken out there is none.)
+    - **Which rows are of this board.** A row with an id is of this board when a work item or a roadmap
+      item of the answers has that id. A row with no id is of this board when one of them has its number.
+      Every other row, but "no work item", is "not on this board".
+    - **By roadmap item.** The first line is `by roadmap item, on the board of this session's team`. Then one
       block for each roadmap item that has a row, in the roadmap's order: the rows of the work items under
       it, and the roadmap item's own row when a session was on it. Then, by number, a block for each
       roadmap number that a work item names and the third answer does not have. Then the blocks
       `under no roadmap item` and `not on this board`, each only when it has a row. Then `no work item` as
       `tally report` prints it, when there is one, and the last line.
-    - **By tag.** The first line is `by tag, on the board of this directory`. One block for each tag that
+    - **By tag.** The first line is `by tag, on the board of this session's team`. One block for each tag that
       has a row, in the order of the tags' names. A work item with two tags is in both blocks. Then the
       blocks `no tag` (work items of this board that have none), `roadmap items` (the rows of roadmap
       items: the answers give no tags for them) and `not on this board`, each only when it has a row. Then
@@ -583,15 +591,18 @@ continue."). Where one of them differs from a sentence elsewhere in this section
       and its time; a row's own model lines are not printed. No sum of all tokens and no percent: the
       kinds stay apart.
     - **A title or a tag is a teammate's words, and a model reads the report.** Only a roadmap item's
-      title is printed, and only cleaned: every character of the Unicode classes Cc and Cf (control and
-      format characters) is taken out, every run of white space becomes one space, a `"` becomes `'`, and
-      what is over 80 characters is cut and ends in `...`. It stands in double quotes after the number. A
-      roadmap item with no title, or one the third answer does not have, prints as `roadmap 344`. A tag's
-      name is cleaned the same way, without the quotes, and cut at 40 characters; a tag that is empty
-      after it is passed over. A work item's title is never printed.
+      title is printed, and only cleaned, in this order: every run of white space becomes one space, a
+      line feed, a carriage return and a tab being white space; then every other character of the Unicode
+      classes Cc and Cf (control and format characters) is taken out; the white space at the two ends
+      goes; a `"` becomes `'`; and what is over 80 characters is cut and ends in `...`. So
+      "line one", a line feed and "line two" print as `line one line two`. It stands in double quotes
+      after the number. A roadmap item with no title, or one the third answer does not have, prints as
+      `roadmap 344`. A tag's name is cleaned the same way, without the quotes, and cut at 40 characters,
+      so that ` brigade` and `brigade` are one block; a tag that is empty after it is passed over, and a
+      work item whose tags are all passed over is in `no tag`. A work item's title is never printed.
     - **By model.** The first line is `by model`. Then one model line for each model, with the counts of
-      all rows added, in the order of `tally report`. No time: seconds are kept for a work item, not for
-      a model. Then the last line.
+      all rows added, in the order of `tally report` and with the two spaces in front that a model line
+      has there. No time: seconds are kept for a work item, not for a model. Then the last line.
     - **`--json`.** `{"by": "roadmap", "board": true, "groups": [...], "rows": [...]}`, and the same with
       `"tag"`. `rows` is the list of point 33. A group is
       `{"kind": "roadmap", "key": "344", "title": "...", "seconds": 22320, "models": {...}, "rows": [...]}`,
@@ -603,8 +614,9 @@ continue."). Where one of them differs from a sentence elsewhere in this section
       entry of `rows` with `"number": null`. With no board: `"board": false` and `"groups": null`. By
       model: `{"by": "model", "models": {...}, "rows": [...]}`, with no `board` and no `groups`.
     - **Limits that stay**, which the step's decision record names: a row with no id is matched by its
-      number; the groups are those of one board, the one of the directory; a title, a tag and a roadmap
-      item are what the board says when the report runs, not when the work was done.
+      number; the groups are those of one board, the one of the session's team, and outside a session
+      there are none; a title, a tag and a roadmap item are what the board says when the report runs, not
+      when the work was done.
 
 Settled on 2026-11-28 at the builder's questions on Step 11:
 
@@ -1044,8 +1056,10 @@ files and writes down each call and its environment.
   first is in its block and the second in `not on this board`, each printed with `(id …)`. A row of 346
   with no id, and a board that has 346: it is in 346's block.
 - **A title** with a line feed, an escape character (U+001B), a right-to-left override (U+202E), a `"` and
-  100 characters prints on one line, without the three, with `'`, and cut at 80 characters with `...`. A
-  tag of 60 characters with a control character prints cleaned and cut at 40.
+  100 characters prints on one line: a space where the line feed was, the other two gone, `'` for the `"`,
+  and cut at 80 characters with `...`. A title with white space at its two ends prints without it. A tag
+  of 60 characters with a control character prints cleaned and cut at 40; ` brigade` and `brigade` are one
+  block; a work item whose only tag is white space is in `no tag`.
 - **No board**, each one a test: no `brigade` on PATH; `brigade` exits 1 with no output; the second call
   answers `{"ok": false}`; one answer is no JSON; one answer has no `result.items`; one call does not come
   back (the test sets the wait to 100 milliseconds, and no process of it is left). In each: stdout is byte
@@ -1061,9 +1075,12 @@ files and writes down each call and its environment.
 - Live, in a session in a checkout of a team with a board: `tally report --by roadmap`, `--by tag` and
   `--by model`, each also with `--json`. Check ten rows by hand against `brigade work-item show`: the
   roadmap item and the tags are the board's. Say how long the three calls took together.
-- Live, the same three in a directory with no team: the plain report and the one line.
-- Live, typed by a member in a terminal outside a session, in the same checkout: say what it prints. If it
-  says "no board" there, say which variable `brigade` missed; do not add one.
+- Live, in a session that started in a directory with no team: `tally report --by tag` prints the plain
+  report and the one line. Run it with a headless session and read the command's output from its
+  transcript.
+- Live, outside a session: the builder ran the command in the checkout with every `CLAUDE` variable taken
+  out, as a member's terminal has it. It prints the plain report and the one line, because `brigade`
+  answers with the code `config`. The review saw the same answer of `brigade`. No variable is added.
 
 **Stop and ask if** an answer of `brigade` lacks a member that point 34 names; or the three calls take more
 than five seconds together on the real board; or anything asks for a change in Brigade, of any size: the
