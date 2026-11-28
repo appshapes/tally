@@ -148,10 +148,9 @@ type Task struct {
 // turned-back part.
 func (s *Session) Stop(now time.Time, background []Task, turnedBack bool) {
 	if s.Turn == nil {
-		if turnedBack && s.StoppedAt.IsZero() {
-			return
-		}
-		if turnedBack {
+		// With no time kept there is nothing to count from: a session that
+		// Tally first sees in the middle of such a loop starts here.
+		if turnedBack && !s.StoppedAt.IsZero() {
 			s.addSeconds(wholeSeconds(second(now).Sub(s.StoppedAt)))
 		}
 		s.StoppedAt = second(now)

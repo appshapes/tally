@@ -7,10 +7,17 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"unicode/utf8"
 
 	"github.com/appshapes/tally/internal/state"
 )
+
+// startLine is what the SessionStart hook hands the model: the plan's
+// point 30 has these words, and they are its words and no others. A
+// skill's description does not make every model run `tally on`; this line
+// does (experiment E3).
+const startLine = "Tally is installed in this session: it counts the time and the tokens of each work item. When you start work on a work item, first run `tally on <number>` with the Bash tool. Leave it on from turn to turn while the work on it goes on. Run `tally off <number>` only when that work item is finished or landed, or the user moves this session to other work. When you go from one work item to another, run `tally on` for the new one before `tally off` for the old one."
 
 // maxHookInputBytes caps what a hook reads from stdin. The input of a
 // prompt's hook holds the whole prompt.
@@ -76,49 +83,81 @@ func backgroundTasks(v jsontext.Value) []state.Task {
 // events. It reads the hook's JSON from stdin, reads the transcript, and
 // applies the event's turn rule, all under the session's lock.
 //
-// A hook's stdout is the harness's: nothing is printed there. A hook never
-// fails a turn: it always exits 0. On an error it writes one line to
-// stderr and changes nothing, so the next event counts what this one
-// could not.
+// A hook's stdout is the harness's. Only the SessionStart hook prints
+// there, and only what the harness reads: one JSON object that hands the
+// model the start line. A hook never fails a turn: it always exits 0. On
+// an error it writes one line to stderr and changes nothing, so the next
+// event counts what this one could not.
 func (a app) hook(words []string) (code int) {
 	event := ""
 	if len(words) == 1 {
 		event = words[0]
 	}
-	// A fault in Tally is one line too, never a failed turn.
+	var on []state.WorkItem
 	defer func() {
+		// A fault in Tally is one line too, never a failed turn.
 		if recover() != nil {
 			fmt.Fprintf(a.stderr, "tally: hook %s: a fault in Tally; nothing was changed\n", event)
-			code = exitOK
+			on, code = nil, exitOK
+		}
+		if event == eventSessionStart {
+			a.sayStartLine(on)
 		}
 	}()
-	if err := a.runHook(event); err != nil {
+	on, err := a.runHook(event)
+	if err != nil {
 		fmt.Fprintf(a.stderr, "tally: hook %s: %v\n", event, err)
+		on = nil
 	}
 	return exitOK
 }
 
-func (a app) runHook(event string) error {
+// sayStartLine prints what the SessionStart hook hands the model: the
+// start line and, when the session is on work items, a sentence that
+// names them, because after a compaction or a resume the model may no
+// longer know what it turned on. It is printed also when the hook's
+// reading failed, then with no such sentence.
+func (a app) sayStartLine(on []state.WorkItem) {
+	text := startLine
+	if len(on) > 0 {
+		text += " It is on now: " + strings.TrimPrefix(onLine(on), "on: ") + "."
+	}
+	var out struct {
+		HookSpecificOutput struct {
+			HookEventName     string `json:"hookEventName"`
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	out.HookSpecificOutput.HookEventName = eventSessionStart
+	out.HookSpecificOutput.AdditionalContext = text
+	if data, err := json.Marshal(out); err == nil {
+		fmt.Fprintf(a.stdout, "%s\n", data)
+	}
+}
+
+// runHook does the hook's work, and gives the work items the session is
+// on after it.
+func (a app) runHook(event string) (on []state.WorkItem, err error) {
 	switch event {
 	case eventSessionStart, eventUserPromptSubmit, eventStop, eventSubagentStop, eventSessionEnd:
 	default:
-		return errors.New("it is none of the five events")
+		return nil, errors.New("it is none of the five events")
 	}
 	data, err := io.ReadAll(io.LimitReader(a.stdin, maxHookInputBytes+1))
 	if err != nil {
-		return errors.New("the input cannot be read")
+		return nil, errors.New("the input cannot be read")
 	}
 	if len(data) > maxHookInputBytes {
-		return errors.New("the input is over its cap")
+		return nil, errors.New("the input is over its cap")
 	}
 	var in hookInput
 	if err := json.Unmarshal(data, &in, lenientInput); err != nil {
-		return errors.New("the input is no JSON")
+		return nil, errors.New("the input is no JSON")
 	}
 	sessionID, okID := text(in.SessionID)
 	transcript, okPath := text(in.TranscriptPath)
 	if !okID || !okPath || sessionID == "" || transcript == "" {
-		return errors.New("the input has no session_id or no transcript_path that is a text")
+		return nil, errors.New("the input has no session_id or no transcript_path that is a text")
 	}
 	source, _ := text(in.Source)
 	tasks := backgroundTasks(in.BackgroundTasks)
@@ -126,7 +165,7 @@ func (a app) runHook(event string) error {
 	turnedBack := string(in.StopHookActive) == "true"
 	dir, err := state.In(a.env("HOME"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var leftOut []string
 	err = dir.Update(sessionID, func(s *state.Session, isNew bool) error {
@@ -157,10 +196,14 @@ func (a app) runHook(event string) error {
 		case eventSessionEnd:
 			s.End(now)
 		}
+		on = s.On
 		return nil
 	})
 	for _, path := range leftOut {
 		fmt.Fprintf(a.stderr, "tally: hook %s: left out %q: it cannot be read\n", event, filepath.Base(path))
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return on, nil
 }

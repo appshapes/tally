@@ -11,17 +11,108 @@ import (
 	"github.com/appshapes/tally/internal/state"
 )
 
-// fire runs `tally hook <event>` with an input. A hook always exits 0 and
-// prints nothing on stdout; fire gives its stderr.
+// fire runs `tally hook <event>` with an input. A hook always exits 0. It
+// prints nothing on stdout, but for SessionStart, which prints the one
+// object that hands the model the start line. fire gives the hook's stderr.
 func (w *world) fire(event, input string) string {
 	w.t.Helper()
 	w.stdin = input
 	code, stdout, stderr := w.tally("hook", event)
 	w.stdin = ""
-	if code != 0 || stdout != "" {
-		w.t.Fatalf("tally hook %s: exit %d, stdout %q", event, code, stdout)
+	if code != 0 {
+		w.t.Fatalf("tally hook %s: exit %d", event, code)
+	}
+	if event == "SessionStart" {
+		w.said = startText(w.t, stdout)
+	} else if stdout != "" {
+		w.t.Fatalf("tally hook %s printed on stdout: %q", event, stdout)
 	}
 	return stderr
+}
+
+// startText gives the text that a SessionStart hook's stdout hands the
+// model. The stdout is one JSON object and a newline, with the event's
+// name and the text, and no other member.
+func startText(t *testing.T, stdout string) string {
+	t.Helper()
+	if !strings.HasSuffix(stdout, "\n") || strings.Count(stdout, "\n") != 1 {
+		t.Fatalf("the SessionStart hook's stdout is not one line: %q", stdout)
+	}
+	var out map[string]map[string]string
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil {
+		t.Fatalf("the SessionStart hook's stdout is no JSON of the expected shape: %v, %q", err, stdout)
+	}
+	inner := out["hookSpecificOutput"]
+	if len(out) != 1 || len(inner) != 2 || inner["hookEventName"] != "SessionStart" {
+		t.Fatalf("the SessionStart hook's object: %q", stdout)
+	}
+	return inner["additionalContext"]
+}
+
+// theLine is the plan's point 30, word for word.
+const theLine = "Tally is installed in this session: it counts the time and the tokens of each work item. " +
+	"When you start work on a work item, first run `tally on <number>` with the Bash tool. " +
+	"Leave it on from turn to turn while the work on it goes on. " +
+	"Run `tally off <number>` only when that work item is finished or landed, or the user moves this session to other work. " +
+	"When you go from one work item to another, run `tally on` for the new one before `tally off` for the old one."
+
+// tally hook SessionStart prints the one object of point 30, with each of
+// the sources startup, resume, clear and compact, and the sentence about
+// what is on when something is. The other four hooks print nothing.
+func TestSessionStartHandsTheModelTheLine(t *testing.T) {
+	w := newWorld(t)
+	transcript := filepath.Join(w.home, "t.jsonl")
+	for _, source := range []string{"startup", "resume", "clear", "compact", "fork", ""} {
+		w.fire("SessionStart", input(transcript, `,"source":"`+source+`"`))
+		if w.said != theLine {
+			t.Fatalf("with the source %q and nothing on, the hook said:\n%s\nwant:\n%s", source, w.said, theLine)
+		}
+	}
+	w.ok("on", "346")
+	w.fire("SessionStart", input(transcript, `,"source":"compact"`))
+	if w.said != theLine+" It is on now: 346." {
+		t.Fatalf("with 346 on, the hook said: %q", strings.TrimPrefix(w.said, theLine))
+	}
+	w.ok("on", "349")
+	for _, source := range []string{"startup", "resume", "clear", "compact"} {
+		w.fire("SessionStart", input(transcript, `,"source":"`+source+`"`))
+		if w.said != theLine+" It is on now: 346, 349." {
+			t.Fatalf("with the source %q and two on, the hook said: %q", source, strings.TrimPrefix(w.said, theLine))
+		}
+	}
+	// The other four hooks print nothing: fire fails the test if one does.
+	for _, event := range []string{"UserPromptSubmit", "SubagentStop", "Stop", "SessionEnd"} {
+		w.fire(event, input(transcript, ""))
+	}
+	// A session with no file gets the line at its first SessionStart.
+	other := newWorld(t)
+	other.fire("SessionStart", input(filepath.Join(other.home, "t.jsonl"), `,"source":"startup"`))
+	if other.said != theLine {
+		t.Fatalf("a new session: %q", other.said)
+	}
+}
+
+// A SessionStart whose reading fails still prints the line, with no
+// sentence about what is on, and exits 0. So does one with a bad input.
+func TestSessionStartSaysTheLineWhenItsReadingFails(t *testing.T) {
+	w := newWorld(t)
+	transcript := filepath.Join(w.home, "t.jsonl")
+	w.fire("SessionStart", input(transcript, `,"source":"startup"`))
+	w.ok("on", "346")
+	if err := os.Mkdir(transcript, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if stderr := w.fire("SessionStart", input(transcript, `,"source":"resume"`)); stderr != "tally: hook SessionStart: transcript is not a regular file\n" {
+		t.Fatalf("stderr %q", stderr)
+	}
+	if w.said != theLine {
+		t.Fatalf("with a reading that failed, the hook said: %q", strings.TrimPrefix(w.said, theLine))
+	}
+	if stderr := w.fire("SessionStart", `{"session_id":`); stderr != "tally: hook SessionStart: the input is no JSON\n" || w.said != theLine {
+		t.Fatalf("with a bad input: stderr %q, said %q", stderr, strings.TrimPrefix(w.said, theLine))
+	}
+	// A hook of another event with a bad input prints nothing on stdout.
+	w.fire("Stop", `{"session_id":`)
 }
 
 // input is a hook's input for the session s-1, with more members.

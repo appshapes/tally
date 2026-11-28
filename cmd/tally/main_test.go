@@ -69,6 +69,8 @@ type world struct {
 	now  time.Time
 	// stdin is what the next command reads: a hook's input.
 	stdin string
+	// said is the text the last SessionStart hook handed the model.
+	said string
 }
 
 func newWorld(t *testing.T) *world {

@@ -772,12 +772,19 @@ func TestStopThatWasTurnedBack(t *testing.T) {
 		r.Waited = d
 		return r
 	}
+	// A Stop with stop_hook_active true, no turn and no stopped_at: adds
+	// nothing; a second one ten seconds later adds 10 seconds. A session
+	// that Tally first sees in the middle of such a loop starts there.
 	s := &Session{On: on(346)}
-	// With no Stop before it, there is nothing to count from.
 	s.Stop(at(5), nil, true)
-	if len(s.Sums) != 0 || !s.StoppedAt.IsZero() {
-		t.Fatalf("a turned-back Stop with no Stop before: %+v, %v", s.Sums, s.StoppedAt)
+	if len(s.Sums) != 0 || !s.StoppedAt.Equal(at(5)) {
+		t.Fatalf("a turned-back Stop with no Stop before: %+v, stopped_at %v", s.Sums, s.StoppedAt)
 	}
+	s.Stop(at(15), nil, true)
+	if s.Sums["346"].Seconds != 10 {
+		t.Fatalf("the second one: %d seconds, want 10", s.Sums["346"].Seconds)
+	}
+	s = &Session{On: on(346)}
 	s.Prompt(t0)
 	s.Stop(at(1), nil, false)
 	s.Stop(at(11), nil, true)
