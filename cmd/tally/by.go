@@ -468,7 +468,8 @@ func (a app) reportBy(by string, asJSON bool) int {
 	}
 	b, found := a.board()
 	if !found {
-		// With no board the command prints what `tally report` prints.
+		// With no board the command prints the rows of `tally report` and
+		// the last line. It prints nothing of Claude Code's own total.
 		fmt.Fprintln(a.stderr, noBoardLine)
 		if asJSON {
 			return a.printJSON(struct {

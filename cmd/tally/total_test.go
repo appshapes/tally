@@ -160,8 +160,8 @@ func TestSessionEndKeepsTheTotal(t *testing.T) {
 	if s := w.session(); s.Sums[state.NoWorkItem].Models[fable].Calls != 1 || len(s.Sums[state.NoWorkItem].Models) != 1 {
 		t.Fatalf("the counts: %+v", s.Sums[state.NoWorkItem])
 	}
-	// Nothing of it is printed: this step prints nothing new.
-	for _, args := range [][]string{{}, {"--json"}, {"report"}, {"report", "--json"}, {"report", "--by", "model"}} {
+	// `tally` and a report in groups print nothing of it.
+	for _, args := range [][]string{{}, {"--json"}, {"report", "--by", "model"}, {"report", "--by", "model", "--json"}} {
 		if out := w.ok(args...); strings.Contains(out, "1082") || strings.Contains(out, "1,082") || strings.Contains(out, "claude_code") || strings.Contains(out, "own total") {
 			t.Errorf("tally %v prints the total:\n%s", args, out)
 		}
@@ -452,7 +452,13 @@ func TestReportReadsAnEndedSessionOnceMore(t *testing.T) {
 func TestLateReadingCountsForTheWorkItemsThatWereOn(t *testing.T) {
 	w, _ := ended(t, call("msg_late")+theRecord(1082))
 	out := w.ok("report")
-	if want := "346: 0 min\n  " + fable + ": 2 calls, input 2,000, output 2, cache read 0, cache write 0\n" + lastLine + "\n"; out != want {
+	// The made call has more input than the made record: the test's numbers,
+	// and no session's.
+	if want := "346: 0 min\n  " + fable + ": 2 calls, input 2,000, output 2, cache read 0, cache write 0\n" +
+		"Claude Code's own total, of 1 session:\n  " + fable + ": input 24, output 1,082, cache read 483,229, cache write 14,469\n" +
+		"counted in their transcripts:\n  " + fable + ": input 2,000, output 2, cache read 0, cache write 0\n" +
+		"not in the transcripts, on no work item:\n  " + fable + ": input -1,976, output 1,080, cache read 483,229, cache write 14,469\n" +
+		lastLine + "\n"; out != want {
 		t.Fatalf("report printed:\n%s\nwant:\n%s", out, want)
 	}
 	if s := w.session(); s.Sums["346"].Models[fable].Calls != 2 || len(s.Sums) != 1 || !reflect.DeepEqual(w.kept(), theTotal(1082)) {
@@ -599,7 +605,7 @@ func TestWhatTheLateReadingLeaves(t *testing.T) {
 	if took := time.Since(start); took >= time.Second {
 		t.Fatalf("the report took %v with the lock held: the step's limit is one second", took)
 	}
-	if want := "346: 0 min\n  " + fable + ": 1 calls, input 1,000, output 1, cache read 0, cache write 0\n" + lastLine + "\n"; code != 0 || stderr != "" || stdout != want || w.file() != file {
+	if want := "346: 0 min\n  " + fable + ": 1 calls, input 1,000, output 1, cache read 0, cache write 0\n" + noTotal(1) + lastLine + "\n"; code != 0 || stderr != "" || stdout != want || w.file() != file {
 		t.Fatalf("with the lock held: exit %d, stderr %q, stdout:\n%s\nthe file:\n%s", code, stderr, stdout, w.file())
 	}
 	// With the lock free, the next report does the reading.

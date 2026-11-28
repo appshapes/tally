@@ -463,8 +463,10 @@ func TestFileOfAnotherVersion(t *testing.T) {
 	if data, _ := os.ReadFile(path); string(data) != body {
 		t.Fatalf("the file was written over: %s", data)
 	}
+	// The file that is left out is no session of the report: the one line
+	// is for the session s-1, which has no total of Claude Code's.
 	code, stdout, stderr := w.tally("report")
-	if code != 0 || stdout != lastLine+"\n" {
+	if code != 0 || stdout != noTotal(1)+lastLine+"\n" {
 		t.Fatalf("report: exit %d, %q", code, stdout)
 	}
 	if want := "tally: left out " + state.Key("s-2") + ".json: it is no session file of this version\n"; stderr != want {
@@ -505,7 +507,7 @@ func TestWhatTheCommandsPrint(t *testing.T) {
 	if got := w.ok(); got != "on: 346\n"+text {
 		t.Fatalf("tally printed:\n%s\nwant:\non: 346\n%s", got, text)
 	}
-	if got := w.ok("report"); got != strings.Replace(text, " (on)", "", 1) {
+	if got := w.ok("report"); got != strings.Replace(strings.Replace(text, " (on)", "", 1), lastLine, noTotal(1)+lastLine, 1) {
 		t.Fatalf("report printed:\n%s", got)
 	}
 	if got := w.ok("report", "99"); got != "99: 0 min\n"+lastLine+"\n" {
@@ -717,7 +719,7 @@ func TestReportAddsByNumberAndID(t *testing.T) {
 		others := func(name string) string {
 			return strings.Replace(line(name, 60*n, n), "1 calls", fmt.Sprint(n, " calls"), 1)
 		}
-		if got, want := w.ok("report"), others("99")+c.want+others("no work item")+lastLine+"\n"; got != want {
+		if got, want := w.ok("report"), others("99")+c.want+others("no work item")+noTotal(len(c.sums))+lastLine+"\n"; got != want {
 			t.Errorf("%s: report printed:\n%s\nwant:\n%s", name, got, want)
 		}
 		// `tally report 346` prints every row of 346.
@@ -769,7 +771,7 @@ func TestReportAddsByNumberAndID(t *testing.T) {
 // item" has `"number": null`; with no session file it prints an empty list.
 func TestReportAsJSON(t *testing.T) {
 	w := newWorld(t)
-	if got := w.ok("report", "--json"); got != `{"rows":[]}`+"\n" {
+	if got := w.ok("report", "--json"); got != `{"rows":[],"claude_code":{"sessions":0,"sessions_without":0,"models":{},"counted":{},"not_in_transcripts":{}}}`+"\n" {
 		t.Fatalf("report --json with no session file printed %q", got)
 	}
 	if err := w.dir().Update("s-1", func(s *state.Session, _ bool) error {
@@ -785,7 +787,8 @@ func TestReportAsJSON(t *testing.T) {
 	counts := `{"calls":2,"input":0,"output":9,"cache_read":0,"cache_write_5m":0,"cache_write_1h":0,"cache_write_unsplit":0,"fast_calls":0}`
 	want := `{"rows":[{"number":99,"id":"","seconds":59,"models":{}},` +
 		`{"number":346,"id":"9f3c1a20e06c6189","seconds":3900,"models":{"` + fable + `":` + counts + `}},` +
-		`{"number":null,"id":"","seconds":300,"models":{}}]}` + "\n"
+		`{"number":null,"id":"","seconds":300,"models":{}}],` +
+		`"claude_code":{"sessions":0,"sessions_without":1,"models":{},"counted":{},"not_in_transcripts":{}}}` + "\n"
 	if got := w.ok("report", "--json"); got != want {
 		t.Fatalf("report --json printed:\n%s\nwant:\n%s", got, want)
 	}

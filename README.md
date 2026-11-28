@@ -38,13 +38,18 @@ tally report --by tag   the same in groups: `--by roadmap`, `--by tag` (both wit
 
 The groups by roadmap item and by tag come from the board of the session's team, which Brigade gives: so
 these two need a session, and a member types `! tally report --by tag` there. A tag is how a team marks a
-project. Outside a session, and for a team with no board, the command prints the plain report and says that
-the groups are missing.
+project. Outside a session, and for a team with no board, the command prints the rows with no groups and
+says that the groups are missing.
 
 By roadmap item and by tag, the report also shows the board's counts: how many work items each roadmap item
 and each tag has, how many are open, how many are closed, and how many were created in the last 30 days.
 Those lines begin with `on the board`. They count the board's work items for all members. The time and the
 tokens are your machine's, and Tally never adds the two kinds of number together.
+
+`tally report` also prints Claude Code's own total for your sessions, beside what Tally counted in their
+transcripts, and the difference between the two. The numbers of that total are Claude Code's own, from the
+record that it writes at a session's end, and not Tally's. A session has no total when it still runs, when
+it ended with no record, or when Tally did not count it from its start.
 
 When Claude Code asks you to allow a `tally` command, you can allow them all (`Bash(tally *)`), so that no
 `tally` command waits for you. What Tally counts stays on your machine, in `~/.local/state/tally/`.

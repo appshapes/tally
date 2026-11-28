@@ -419,8 +419,9 @@ func TestTitleAndTagAreCleaned(t *testing.T) {
 	}
 }
 
-// With no board the command prints what `tally report` prints, byte for
-// byte, and one line on stderr, and exits 0.
+// With no board the command prints the rows of `tally report` and the
+// last line, byte for byte, and one line on stderr, and exits 0. It prints
+// nothing of Claude Code's own total.
 func TestNoBoard(t *testing.T) {
 	good := [3]string{itemsAnswer(open346), itemsAnswer(closed), roadmapAnswer(usageRI)}
 	notOK := `{"ok":false,"protocol_version":"1","error":{"code":"config","message":"this project has no team"}}`
@@ -465,8 +466,10 @@ func TestNoBoard(t *testing.T) {
 		if strings.Contains(name, "does not come back") {
 			brigadeWait = 100 * time.Millisecond
 		}
-		plain := w.ok("report")
-		plainJSON := strings.TrimSuffix(strings.TrimPrefix(w.ok("report", "--json"), "{"), "}\n")
+		// What `tally report` prints of its rows: a report in groups has
+		// nothing of Claude Code's own total, with a board or with none.
+		plain := strings.Replace(w.ok("report"), noTotal(1), "", 1)
+		plainJSON, _, _ := strings.Cut(strings.TrimPrefix(w.ok("report", "--json"), "{"), `,"claude_code":`)
 		// By roadmap item and by tag, each as text and as JSON.
 		start := time.Now()
 		for _, word := range []string{"roadmap", "tag"} {

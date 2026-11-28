@@ -26,7 +26,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -367,11 +366,15 @@ func (a app) report(words []string, asJSON bool) int {
 	if !ok {
 		return a.usage()
 	}
-	rows, code, ok := a.rows()
+	sessions, code, ok := a.sessions()
 	if !ok {
 		return code
 	}
+	rows := state.Rows(sessions)
 	if len(nums) == 1 {
+		// The report of one work item has nothing of Claude Code's own
+		// total. The total is a session's, and no part of it is a work
+		// item's.
 		var one []state.Row
 		for _, row := range rows {
 			if row.Number != nil && *row.Number == nums[0] {
@@ -383,20 +386,44 @@ func (a app) report(words []string, asJSON bool) int {
 			fmt.Fprintf(a.stdout, "%d: nothing counted\n%s\n", nums[0], lastLine)
 			return exitOK
 		}
+		if asJSON {
+			// A list with no row prints as `[]`: json/v2 writes a nil slice so.
+			return a.printJSON(struct {
+				Rows []state.Row `json:"rows"`
+			}{rows})
+		}
+		return a.printRows(rows)
 	}
+	own := ownTotals(sessions)
 	if asJSON {
-		// A list with no row prints as `[]`: json/v2 writes a nil slice so.
 		return a.printJSON(struct {
-			Rows []state.Row `json:"rows"`
-		}{rows})
+			Rows       []state.Row `json:"rows"`
+			ClaudeCode ownTotal    `json:"claude_code"`
+		}{rows, own})
 	}
-	return a.printRows(rows)
+	for i, name := range rowNames(rows) {
+		a.printEntry(name, rows[i].Seconds, rows[i].Models)
+	}
+	a.printOwnTotal(own)
+	fmt.Fprintln(a.stdout, lastLine)
+	return exitOK
 }
 
 // rows gives the rows of the machine: what all its sessions added to each
 // work item. ok is false, with the line printed, when Tally's directory
 // cannot be read.
 func (a app) rows() (rows []state.Row, code int, ok bool) {
+	sessions, code, ok := a.sessions()
+	if !ok {
+		return nil, code, false
+	}
+	return state.Rows(sessions), exitOK, true
+}
+
+// sessions gives the session files of the machine, for a report, with the
+// ended sessions brought up to date first. ok is false, with the line
+// printed, when Tally's directory cannot be read.
+func (a app) sessions() (sessions []*state.Session, code int, ok bool) {
 	dir, err := state.In(a.env("HOME"))
 	if err != nil {
 		return nil, a.fail(err), false
@@ -413,7 +440,7 @@ func (a app) rows() (rows []state.Row, code int, ok bool) {
 	for _, name := range leftOut {
 		fmt.Fprintf(a.stderr, "tally: left out %s: it is no session file of this version\n", name)
 	}
-	return state.Rows(sessions), exitOK, true
+	return sessions, exitOK, true
 }
 
 // readEnded brings the ended sessions up to date, for every form of `tally
@@ -582,27 +609,18 @@ func (a app) printModels(counts map[string]reader.Counts) {
 	for model := range counts {
 		models = append(models, model)
 	}
-	// By name, and "model not given" last.
-	sort.Slice(models, func(i, j int) bool {
-		if (models[i] == "") != (models[j] == "") {
-			return models[j] == ""
-		}
-		return models[i] < models[j]
-	})
+	sortModels(models)
 	for _, model := range models {
 		fmt.Fprintf(a.stdout, "  %s\n", modelLine(model, counts[model]))
 	}
 }
 
 func modelLine(model string, c reader.Counts) string {
-	if model == "" {
-		model = "model not given"
-	}
-	line := model + ": " + thousands(c.Calls) + " calls"
+	line := modelName(model) + ": " + thousands(c.Calls) + " calls"
 	if c.FastCalls != 0 {
 		line += ", fast calls " + thousands(c.FastCalls)
 	}
-	written := c.CacheWrite5m + c.CacheWrite1h + c.CacheWriteUnsplit
+	written := plus(plus(c.CacheWrite5m, c.CacheWrite1h), c.CacheWriteUnsplit)
 	return line + ", input " + thousands(c.Input) + ", output " + thousands(c.Output) +
 		", cache read " + thousands(c.CacheRead) + ", cache write " + thousands(written)
 }
@@ -617,10 +635,15 @@ func duration(seconds int64) string {
 	return strconv.FormatInt(minutes/60, 10) + " h " + strconv.FormatInt(minutes%60, 10) + " min"
 }
 
-// thousands prints a count in full, with a thousands separator.
+// thousands prints a count in full, with a thousands separator. A number
+// below 0 has its sign in front.
 func thousands(n int64) string {
 	digits := strconv.FormatInt(n, 10)
 	var b strings.Builder
+	if n < 0 {
+		b.WriteByte('-')
+		digits = digits[1:]
+	}
 	for i, d := range digits {
 		if i > 0 && (len(digits)-i)%3 == 0 {
 			b.WriteByte(',')
