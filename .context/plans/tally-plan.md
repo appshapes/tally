@@ -118,6 +118,17 @@ Seen on 2.1.332. One line is one JSON record.
   read it. The live checks of step 3b compare with it, for turns that a typed prompt started.
 - `cost-state` also has `totalAPIDuration`, `totalToolDuration` and `totalDuration`. A resume and a fork carry
   the record's sums over from the session before.
+- **What the record holds over a session's life** (seen on 2026-11-28,
+  [experiment E4](../../docs/experiments/E4-what-claude-codes-own-total-holds.md)). It has a `sessionId`, which
+  is always its own session's, and no `timestamp`. `cacheCreationInputTokens` of a model is its two ephemeral
+  members added. After a resume the newest record holds the session's tokens from its first start: three
+  runs gave three records, each with all before it. A forked session's record holds the tokens of the
+  session it was forked from, and its own; that session's records are not copied into the fork's transcript.
+  After `/clear` the new session's record starts at nothing. At `/exit` in a terminal there are two records
+  with the same tokens. **At `/exit` the record is there when the `SessionEnd` hook runs; at `/clear` it is
+  appended after the hook has run.** Claude Code's own calls stand under the small model's name
+  (`claude-haiku-5-5`), which no record of the transcript names. In a terminal session with an interrupted
+  reply the transcript had 328 of the record's 1,078 output tokens.
 
 ### What Brigade gives
 
@@ -681,6 +692,80 @@ Settled at the review of Step 13 on 2026-11-28, at the builder's findings:
       `brigade roadmap --json` is not "closed" (it differed on 7 of 18 roadmap items), so the counts are
       compared with its `total` alone.
 
+Settled on 2026-11-28 for the steps 9a and 9b, with the owner's ruling of that day (section 8, point 0; work
+item 541) and the facts of experiment E4:
+
+46. **Claude Code's own total for a session.** Only Tally changes: the owner agreed on that condition. If
+    the build finds that it needs a change in Brigade, it stops.
+    - **What is kept.** A session's file gets a member `claude_code`, left out when there is none:
+      `{"models": {"<model>": {"input": ..., "output": ..., "cache_read": ..., "cache_write": ...}}}`. For
+      each model of a record's `modelUsage` they are `inputTokens`, `outputTokens`, `cacheReadInputTokens`
+      and `cacheCreationInputTokens`. Nothing else of a record is kept: no cost, no duration, no line
+      count.
+    - **Which record.** A line of the transcript itself, never of a subagent's file, with the `type`
+      `cost-state`, a `sessionId` that is the session's own id, and a `modelUsage` that is an object. A
+      record of which one of the four counts of one model is not there, or is no whole number of 0 or
+      more, is passed over whole. Of two records in one reading the later line wins. A new record takes
+      the place of the one kept.
+    - **Only for a session that Tally counted from its start.** A session's file gets
+      `"from_start": true` when the hook `SessionStart` with the source `startup` or `clear` makes it, and
+      at no other time; the member is left out when it is false. A record is kept only in a file that has
+      it. Why: a forked session's record holds another session's tokens too (E4); so does the record of a
+      session that Tally first saw at a resume, at a prompt or at a command. A file that was written
+      before step 9a has no such member, so the sessions from before have no total.
+    - **When the kept total goes.** When a reading counts a model call on a line of the transcript after
+      the record's; and when any later reading counts a model call, in any file. The session went on,
+      and the total is older than the counts; Claude Code writes a new one at the next end. A reading
+      that counts no call leaves it.
+    - **`ended_at`.** The hook `SessionEnd` sets it to now, in whole seconds; the hooks `SessionStart` and
+      `UserPromptSubmit` take it away. It is left out of the file when it is not set.
+    - **The late reading.** At `/clear` the record comes after the last hook of its session. So
+      `tally report`, in each of its forms, first brings the ended sessions up to date: for each session
+      file that has `ended_at`, and whose transcript is larger than the offset that the file holds for
+      it, it does one reading under the session's lock, as a hook's reading, with no turn rule. What
+      such a reading counts goes to the work items the session was on, as with any reading. It does not
+      wait for a lock: a session whose lock is held, or whose transcript cannot be read, is left as it
+      is, with no line, for the next report. After the reading the offset is the file's size, so the
+      next report reads nothing.
+    - **What `tally report` prints**, with no number and no `--by`, after the rows and before the last
+      line, when one session or more has a kept total:
+
+      ```text
+      Claude Code's own total, of 2 sessions:
+        claude-haiku-5-5: input 1,170, output 14, cache read 0, cache write 0
+        claude-sonnet-5-5: input 24, output 1,082, cache read 483,229, cache write 44,407
+      counted in their transcripts:
+        claude-sonnet-5-5: input 24, output 332, cache read 339,135, cache write 44,370
+      not in the transcripts, on no work item:
+        claude-haiku-5-5: input 1,170, output 14, cache read 0, cache write 0
+        claude-sonnet-5-5: input 0, output 750, cache read 144,094, cache write 37
+      ```
+
+      (The numbers are made for the example: the totals of two sessions added, and their counts added.)
+
+      The first block is the kept totals of those sessions added, by model. The second is what Tally
+      counted in those same sessions, on all their work items and on "no work item", by model: `input`,
+      `output`, `cache read`, and `cache write` as the three kinds of it added. The third is the first
+      less the second, for each model of either and each kind; a model that one of them does not have
+      counts as 0 there. A number below 0 is printed with its sign: Tally then counted more than Claude
+      Code did, and that is a fault to report. The models are in the order of `tally report`. `1 session`
+      for one. No time is printed: the record's durations are not kept.
+    - **The sessions with no total.** After that block, or in its place when no session has a total, one
+      line when one session file or more has none: `31 sessions have no total of Claude Code's` (and
+      `1 session has no total of Claude Code's`). They are still running, or ended with no record, or
+      were not counted from their start.
+    - **`tally report --json`** gets a member `claude_code`, always:
+      `{"sessions": 2, "sessions_without": 31, "models": {...}, "counted": {...}, "not_in_transcripts": {...}}`,
+      each of the three by model with the four counts. With no kept total the three are `{}`.
+    - `tally report <number>`, `tally report --by ...` and `tally` print nothing of it, and their `--json`
+      has no such member. The late reading runs for all forms of `tally report`, and not for `tally`.
+    - **The last line** of a report stays as it is: it is still true.
+    - **Limits that stay**, which the step's decision record names. A session that a signal ends, and one
+      that still runs, has no record. The record is Claude Code's own and is not documented: one that is
+      not as this point says is passed over, and then that session has no total. A transcript that is
+      removed before a late reading takes its record with it. The total is by model and for the whole
+      session: it says nothing of a work item, and no part of it is given to one.
+
 Settled on 2026-11-28 for step 13, with the owner's rulings on work item 540 (his "C", and the sentence of
 `invariants.md`: section 8, point 6):
 
@@ -1213,6 +1298,88 @@ the real board of team appshapes: the same numbers as Tally's for all 18 roadmap
 stands in quotes, and `--by model` and `tally report` are as they were. **Work item 540 is done** and in the
 board's list for finished work; closing it is the owner's.
 
+### Step 9a. Keep Claude Code's own total in a session's file (work item 541)
+
+The first of two steps of work item 541. It changes what a session's file holds and what a report reads; it
+prints nothing new. Read experiment E4 first.
+
+**Do.** Of point 46 of section 4: "What is kept", "Which record", "Only for a session that Tally counted
+from its start", "When the kept total goes", "`ended_at`" and "The late reading". In `internal/reader`, a
+reading also gives the newest record it met, and whether a counted call of the transcript stands after it;
+it counts nothing in another way than before. In `internal/state` and `cmd/tally`, the rest.
+
+**Done when** `make check` passes with a test for each line below, and the live lines hold.
+
+- A file that `SessionStart` makes with the source `startup` has `"from_start": true`; with `clear` too.
+  With `resume`, `fork` and `compact` it has no such member, and neither has a file that `UserPromptSubmit`,
+  `Stop` or a command makes. A file that has the member keeps it over every later hook.
+- The reading of `SessionEnd`, in a file from the start, with a record on the transcript's last line: the
+  file has `claude_code.models` with the four counts of each model, and no cost and no duration anywhere.
+- `cacheCreationInputTokens` alone is the cache write: a record with 14,469 there and 14,469 in an
+  ephemeral member gives `"cache_write": 14469`.
+- Two records in one reading: the later one is kept. A record, then a later reading with a newer record:
+  the newer one is kept.
+- Passed over, each a test: a record with another `sessionId`; a record in a subagent's file; a record with
+  no `modelUsage`; a record in which one count of one model is negative, is `1.5`, is a text, or is not
+  there. After each the file has no `claude_code`, and the counting of the reading is as it was.
+- A file that is not from the start: a record is met, and nothing is kept.
+- A record, and after it in the same reading a counted call of the transcript: nothing is kept. A kept
+  total, then a reading that counts a call of a subagent's file: the total is gone. A kept total, then a
+  reading that counts no call: it stays.
+- `SessionEnd` sets `ended_at`. `SessionStart` takes it away, and so does `UserPromptSubmit`.
+- The late reading. A session with `ended_at` whose transcript got a record after its last hook:
+  `tally report` keeps the total, and the offset is the file's size; a second `tally report` does not open
+  the session's lock file again. A session with no `ended_at` whose transcript grew: `tally report` leaves
+  its file byte for byte. A session whose lock another process holds: `tally report` ends in under one
+  second, exits 0 and leaves the file. A transcript that is gone: the same, with no line.
+- What the late reading counts goes to the work items the session was on: a transcript that got one model
+  call and a record after the last hook gives that call to the `on` of the file, and keeps the total.
+- Every test of the earlier steps passes, changed only where one holds the bytes of a session's file that
+  a hook made, which now has `from_start` or `ended_at`. Say in the landing comment which were changed.
+- Live, headless, with the plugin: a new session of one turn, then the same session resumed for one turn.
+  After each end the file has a total, the second with more tokens than the first, and each kind of it is
+  what the transcript's newest record holds. Then the same session resumed with `--fork-session`: the
+  fork's file has no `from_start` and no total.
+- Live, in a terminal: E2's `terminal.py <dir> 5`. Right after it, the file of the session that ended with
+  `/clear` has `ended_at` and no total; after one `tally report` it has one, with more output tokens than
+  Tally counted for that session. The file of the session after the clear has its total without a report.
+- Live, the counting did not change: step 3's `live.py <dir> sonnet ABCDEG`, within step 3's bounds.
+
+**Stop and ask if** a record of Claude Code 2.1.332 or later is not as point 46 says; or the record is not
+there when the `SessionEnd` hook runs at `/exit`; or a test of an earlier step fails for another reason than
+the one named; or anything asks for a change in Brigade.
+
+### Step 9b. The report shows Claude Code's own total (work item 541)
+
+Not before Step 9a is reviewed.
+
+**Do.** Of point 46: "What `tally report` prints", "The sessions with no total", "`tally report --json`" and
+the two parts after them. In the same commit: a decision record with the next free number, with the owner's
+words from work item 541, what is kept and shown, why only for a session counted from its start, and the
+limits; and in the README, after the commands, three sentences: what the block is, that the numbers in it
+are Claude Code's and not Tally's, and which sessions have none.
+
+**Done when** `make check` passes with a test for each line below, and the live line holds.
+
+- Two sessions with kept totals and one with none, with the numbers of point 46's example: `tally report`
+  prints its rows, then the three blocks of the example, line for line, then
+  `1 session has no total of Claude Code's`, then the last line. The test holds the whole text.
+- No session has a total, three have none: the rows, then `3 sessions have no total of Claude Code's`, then
+  the last line. No session file at all: the report is as before step 9b, byte for byte.
+- A model that only the record has, and a model that only the counts have: each is in the third block,
+  the second with numbers below 0, printed with their sign.
+- `tally report --json` has `claude_code` with `sessions`, `sessions_without`, `models`, `counted` and
+  `not_in_transcripts`; with no kept total the three are `{}` and `sessions` is 0.
+- `tally report 346`, `tally report --by roadmap`, `--by tag`, `--by model` and `tally`, each also with
+  `--json`: byte for byte what they printed before the step, for the same files.
+- Live, after Step 9a's terminal line: `tally report` prints the three blocks for the two sessions. Put
+  them in the landing comment, with the count by hand of each transcript beside the second block.
+
+**Stop and ask if** a number of the third block is below 0 in a live run: say which session, model and kind.
+
+Then work item 541 is done: write the landing comment and move it to the board's list for finished work.
+Closing it is the owner's.
+
 ## 6. What to carry over from Brigade's removed build
 
 The build is in `appshapes/brigade` at commit 57b659c8. Read a file with `git show 57b659c8:<path>` in a
@@ -1254,11 +1421,14 @@ have no word.
    not: it needs new words before a build.
 9. **A cost the harness states itself.** Claude Code writes one into the transcript at a session's end, in the
    `cost-state` record (section 3), and gives one to a member's status line.
-   - **9a. Claude Code's own total for a session** (work item 541; after 13). At a session's end Tally keeps
-     the token counts of the `cost-state` record, where there is one, and a report shows them beside what
-     was counted on the session's work items, with the difference as "on no work item". The record's sums go
-     on over a resume and a fork, so the difference is taken from the record before. Only Tally changes: the
-     owner agreed on that condition. Its text is not in section 5 yet.
+   - **9a and 9b. Claude Code's own total for a session** (work item 541; after 13). Tally keeps the token
+     counts of the newest `cost-state` record of a session that it counted from its start, and
+     `tally report` shows them beside what was counted in those sessions, with the difference as "not in
+     the transcripts, on no work item". Experiment E4 measured the record first: after a resume it holds
+     the whole session, so no difference from a record before is taken; a forked session's record holds
+     its parent's tokens too, so such a session has no total; and at `/clear` the record comes after the
+     last hook, so a report reads an ended session once more. Section 4, point 46; Steps 9a and 9b of
+     section 5. Only Tally changes: the owner agreed on that condition.
    - The record's cost in US dollars, and the status line's, have no word.
 10. **Work-item changes inside a part that a `Stop` hook turned back** (section 4, point 28): keep the parts
     and their sets until a `Stop` with `stop_hook_active` confirms them, and add them then. No word.
