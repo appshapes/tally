@@ -23,8 +23,8 @@ them is [ADR 0001](../../docs/decisions/0001-keep-time-and-tokens-per-work-item-
    public, closing a work item and adding one to the board. The reviewing session does not rule on any of
    them: it asks him, with `brigade decision --to <his roster label> --card <work item>`, and his answer
    is a comment on the work item. Two things he handed to Frank's side later that day (section 8, point
-   8): the one open question on a sentence of `invariants.md`, which the reviewing session decides, and
-   the reading of the repository before it is public.
+   8): the one question on a bullet of `invariants.md`, which the reviewing session decided that same day,
+   and the reading of the repository before it is public.
 4. Build only what the step names. No option, flag, file or command that this plan does not name.
 5. The reviewing session's own checks are in `scripts/review/`, with a page that says what each does. A
    review tries what a step's list does not name, on the built command.
@@ -856,7 +856,8 @@ and 3, and the comments on the work item) and the facts of experiment E5:
       8. **When it cannot go on:** a hook prints nothing and exits 0, always. A command prints one line
          on stderr that begins `tally: ` and exits 1.
     - **Nothing else is sent.** The launcher makes one request for one file of this repository's
-      release, one time for each version. It sends no fact of the member or of a session.
+      release, for each version, and one more only after a fetch that did not put the binary in its
+      place. It sends no fact of the member or of a session.
     - **The release's steps**, in `scripts/release.sh`, run as `make release version=<v> work_item=<n>`:
       1. It refuses, with one line, and changes nothing: a version that is no `<n>.<n>.<n>`, or that is
          `0.0.0`; a tree that is not clean, untracked files too; a branch other than `master`; a
@@ -1693,10 +1694,16 @@ have a total of Claude Code's). The section "Use it from a checkout" stays, for 
 it stands on a green run, and the three stops of point 47 with the way on from each. And a decision
 record with the next free number: how a release reaches a member, with E5's answers; why the entry is a
 pin and not a path or a branch; what the launcher fetches and checks, and what a cold start does (point
-47, line 6); and the owner's four rulings on work item 542 in his words.
+47, line 6); and the owner's four rulings on work item 542 in his words. In this same commit, the
+text of one bullet of `docs/agent/repository/invariants.md`, its two sentences, is replaced by the four
+sentences of section 8, point 8, word for word, and no other word of that file changes. The record says
+so, with the owner's words that handed the question to the reviewing session and Frank's decision, and
+it names the four comments on work item 542 that section 8, point 8, lists.
 
 **Done when** each line below holds.
 
+- `invariants.md` holds the four sentences of section 8, point 8, word for word, in the place of the
+  bullet's two, and differs from the commit before in nothing else.
 - A test writes the marketplace file for a commit and reads it back: the form of point 47, to the byte.
 - `make checksums-check` with a marketplace file, each case in a scratch clone with tags of its own that
   are never pushed: passes with the form of point 47 and the commit of the tag of `plugin/bin/VERSION`;
@@ -1852,10 +1859,29 @@ a later step of Tally (step 8); and this session goes on as the reviewing sessio
      with your recommendation, if this is in Tally then hand to Frank's session". It is in Tally. So the
      reviewing session, Frank's `reviewer-session-usage-frank`, decides it. Only this question was handed:
      every other change to a rule of `invariants.md` stays the owner's alone.
+     **Decided on 2026-11-28 by Frank**, in the conversation of that session: "Amend the sentence
+     (Recommended)", which is option 1 of the question. Four comments of that day on work item 542 hold
+     it: the question and its three options (21:21 UTC), the owner's words (21:31 UTC), Frank's choice
+     with the first words, and the words as they are here, which the agent review of this text corrected.
+     The bullet is two sentences today, from "**A team that does not install it incurs nothing**" to "An
+     idle session runs none of its code." Its whole text becomes, word for word, these four sentences,
+     and nothing of the old text stays beside them: "**A team that does not install it incurs
+     nothing**, and an installed Tally runs only when a hook runs: no timer, no watcher, and no
+     background process but one. When the hook of a session's start runs and the release's binary is
+     not yet on the machine, the launcher fetches it in the background. Once the binary is there,
+     nothing of Tally runs in the background. An idle session runs none of its code, but for that one
+     fetch." Two things the words hold on purpose. The option's own words said "one time for each
+     version", which is not exact: a fetch that failed is started again when that hook next runs (point
+     47, lines 6 and 7). And they say "the hook of a session's start", not "a session's start": that
+     hook also runs at a resume, a clear and a compaction (section 3), so a fetch can start in the
+     middle of a session. The change is made in Step 5c's commit and not before it, with that step's
+     decision record. Until the first release the version is `0.0.0` and the launcher fetches nothing.
+     The review of Step 5a holds the words against the built launcher; if they do not say what it does,
+     they are corrected in a new comment on work item 542 and here, before Step 5c is built.
    - Closing the work items 540 and 541: "close them". They are closed.
    - Who reads the repository for what should not be public, before it is made public: "Frank's". Making
      it public and calling the first release stay the owner's.
    - The work items 543 and 545, which had no word of his: "hand them to Frank for word".
 
-Nothing of this section is open with the owner. The question of point 8's first line is open with the
-reviewing session until it has decided it.
+Nothing of this section is open with the owner, and nothing of it is open with the reviewing session:
+the question of point 8's first line is decided.
