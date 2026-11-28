@@ -1372,6 +1372,21 @@ commit:
 there when the `SessionEnd` hook runs at `/exit`; or a test of an earlier step fails for another reason than
 the one named; or anything asks for a change in Brigade.
 
+**Built on 2026-11-28** by Frank's session, on Frank's own word for the step (commit 222f2a1), and reviewed
+that day by the owner's session. The build holds every line, and no test of an earlier step changed. The
+review read the change and the decision record, ADR 0006; the bullet "What it reads" of `invariants.md` is
+the owner's, word for word, and nothing else of that file changed; the gate passes. **The reader counts as
+before**: the review built the reader of the commit before and the reader of this one, and read every
+transcript of this machine with both, from nothing: 96 transcripts, 81 with model calls, the same counts,
+files, waits and newest times in every one. **Live, in a terminal**, with E2's `terminal.py`: the session
+that ended with `/clear` had `from_start`, `ended_at` and no total, its file 1,154 bytes behind its
+transcript; after one `tally report` its total was the transcript's newest record, model for model: 1,207
+output tokens of the session's model where Tally counted 306, and 36 of the small model's where it counted
+none. The session after the clear had `from_start` and its total with no report. A second report changed no
+file, and the report printed nothing new. The builder's six findings stand as built: a reading that
+counted a call and kept no record takes the total away, in one place; an empty `modelUsage` is a total with
+no model; `1.0` is no whole number; a session with no `transcript_path` is not read late.
+
 ### Step 9b. The report shows Claude Code's own total (work item 541)
 
 Not before Step 9a is reviewed.
@@ -1454,7 +1469,8 @@ have no word.
      the whole session, so no difference from a record before is taken; a forked session's record holds
      its parent's tokens too, so such a session has no total; and at `/clear` the record comes after the
      last hook, so a report reads an ended session once more. Section 4, point 46; Steps 9a and 9b of
-     section 5. Only Tally changes: the owner agreed on that condition.
+     section 5. Only Tally changes: the owner agreed on that condition. Step 9a is built and reviewed
+     (2026-11-28); Step 9b is next.
    - The record's cost in US dollars, and the status line's, have no word.
 10. **Work-item changes inside a part that a `Stop` hook turned back** (section 4, point 28): keep the parts
     and their sets until a `Stop` with `stop_hook_active` confirms them, and add them then. No word.
