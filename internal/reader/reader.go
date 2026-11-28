@@ -56,6 +56,7 @@ const maxMemberBytes = 64 << 10
 
 const (
 	typeAssistant = "assistant"
+	typeUser      = "user"
 	// syntheticModel is the model of a record that holds an error text and
 	// no call.
 	syntheticModel = "<synthetic>"
@@ -90,6 +91,11 @@ type FileState struct {
 	// LastIDs are the message ids counted last in this file, the newest
 	// last, at most MaxLastIDs.
 	LastIDs []string `json:"last_ids"`
+	// CallAt is the timestamp of the newest record of type assistant read
+	// in this file, or of the person's answer that last took a wait out.
+	// A tool's result can be read in a later reading than its call, so it
+	// is saved, with the record's own precision.
+	CallAt time.Time `json:"call_at,omitzero"`
 }
 
 // Counts are the sums of the calls of one model.
@@ -142,6 +148,16 @@ type Result struct {
 	// saved state is as it was. A subagents folder that could not be
 	// listed is in it too, as the folder's path.
 	LeftOut []string
+	// Waited is the time that tool calls waited for a person: at a
+	// permission dialog, or at a question the session asked. It is the time
+	// from a call's record to the record of the person's answer.
+	Waited time.Duration
+
+	// countedFrom is the limit Read was given, and counted and saved are
+	// what keeps a call from being counted from two files.
+	countedFrom time.Time
+	counted     map[string]string
+	saved       map[string]FileState
 }
 
 // Read counts what was appended to the transcript and to the subagent
@@ -155,13 +171,25 @@ type Result struct {
 // On an error Read returns no result, so the caller changes nothing and
 // the next read counts what this one could not. A subagent file that
 // cannot be used is left out and named in the result; the rest is counted.
-func Read(transcript string, saved map[string]FileState) (Result, error) {
+//
+// A record whose timestamp parses and is before countedFrom is passed over
+// whole: it gives no count, no time and no wait. The zero time is no
+// limit. A session that is forked or resumed gets a transcript that holds
+// the records of the session before.
+//
+// A call is counted once in a session: the transcript is read first, then
+// the subagent files in the order of their names, and a message id that
+// this reading has counted from another file, or that is among the saved
+// ids of another file, is not counted again. The file of a subagent of the
+// type fork begins with a copy of its parent's message.
+func Read(transcript string, saved map[string]FileState, countedFrom time.Time) (Result, error) {
 	if !utf8.ValidString(transcript) {
 		return Result{}, ErrPath
 	}
-	res := Result{Models: map[string]Counts{}, Files: make(map[string]FileState, len(saved)+1)}
+	res := Result{Models: map[string]Counts{}, Files: make(map[string]FileState, len(saved)+1),
+		countedFrom: countedFrom, counted: map[string]string{}, saved: saved}
 	for path, st := range saved {
-		res.Files[path] = FileState{Offset: st.Offset, LastIDs: append([]string(nil), st.LastIDs...)}
+		res.Files[path] = FileState{Offset: st.Offset, LastIDs: append([]string(nil), st.LastIDs...), CallAt: st.CallAt}
 	}
 	switch err := res.readFile(transcript); {
 	case errors.Is(err, fs.ErrNotExist):
@@ -285,10 +313,14 @@ func (res *Result) readFile(path string) error {
 	}
 	// The file is read into counts of its own, and they are added to the
 	// result only when the whole read went well.
-	fr := fileReader{models: map[string]Counts{}, st: st}
+	fr := fileReader{models: map[string]Counts{}, st: st, path: path, res: res}
 	if err := fr.consume(f); err != nil {
 		return ErrUnreadable
 	}
+	for _, id := range fr.countedIDs {
+		res.counted[id] = path
+	}
+	res.Waited += fr.waited
 	for model, counts := range fr.models {
 		sum := res.Models[model]
 		sum.Add(counts)
@@ -307,6 +339,30 @@ type fileReader struct {
 	models     map[string]Counts
 	st         FileState
 	lastRecord time.Time
+	waited     time.Duration
+	countedIDs []string
+	// path and res tell what another file has counted; res is only read.
+	path string
+	res  *Result
+}
+
+// countedElsewhere says whether a message id was counted from another
+// file: in this reading, or among that file's saved ids.
+func (fr *fileReader) countedElsewhere(id string) bool {
+	if path, ok := fr.res.counted[id]; ok && path != fr.path {
+		return true
+	}
+	for path, st := range fr.res.saved {
+		if path == fr.path {
+			continue
+		}
+		for _, seen := range st.LastIDs {
+			if seen == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // consume applies every whole line from the offset to the end of the file
@@ -402,7 +458,10 @@ func (m member) count() (n int64, present, ok bool) {
 type record struct {
 	Type      member `json:"type"`
 	Timestamp member `json:"timestamp"`
-	Message   *struct {
+	// The two members of a tool's result that say a person answered.
+	PermissionDecision  member `json:"permissionDecision"`
+	ToolDenialBeforeRun member `json:"toolDenialBeforeRun"`
+	Message             *struct {
 		ID    member `json:"id"`
 		Model member `json:"model"`
 		Usage member `json:"usage"`
@@ -436,10 +495,36 @@ func (fr *fileReader) apply(line []byte) {
 	if err := json.Unmarshal(line, &rec, lenient); err != nil {
 		return
 	}
-	if t, err := time.Parse(time.RFC3339Nano, rec.Timestamp.text()); err == nil && t.After(fr.lastRecord) {
-		fr.lastRecord = t
+	at, err := time.Parse(time.RFC3339Nano, rec.Timestamp.text())
+	dated := err == nil
+	if dated && at.Before(fr.res.countedFrom) {
+		// Older than the session's first reading: the record of a session
+		// before this one. It is passed over whole.
+		return
 	}
-	if rec.Type.text() != typeAssistant || rec.Message == nil {
+	if dated && at.After(fr.lastRecord) {
+		fr.lastRecord = at
+	}
+	switch rec.Type.text() {
+	case typeAssistant:
+		// The newest one: a record that is dated before one already read
+		// does not move the call's time back.
+		if dated && at.After(fr.st.CallAt) {
+			fr.st.CallAt = at
+		}
+	case typeUser:
+		// The time from a call to a person's answer is a wait, not work.
+		// The answer becomes the new call time, so two answers to one
+		// message never take the same seconds out twice.
+		if dated && rec.personAnswered() && !fr.st.CallAt.IsZero() && !fr.st.CallAt.After(at) {
+			fr.waited += at.Sub(fr.st.CallAt)
+			fr.st.CallAt = at
+		}
+		return
+	default:
+		return
+	}
+	if rec.Message == nil {
 		return
 	}
 	// A record with no model is counted under the model "".
@@ -460,9 +545,33 @@ func (fr *fileReader) apply(line []byte) {
 	if n := len(fr.st.LastIDs); n > MaxLastIDs {
 		fr.st.LastIDs = append([]string(nil), fr.st.LastIDs[n-MaxLastIDs:]...)
 	}
+	if fr.countedElsewhere(id) {
+		// A copy of a message that another file holds: it is remembered,
+		// and not counted a second time.
+		return
+	}
+	fr.countedIDs = append(fr.countedIDs, id)
 	sum := fr.models[model]
 	sum.Add(call)
 	fr.models[model] = sum
+}
+
+// personAnswered says whether a tool's result is a person's answer: its
+// permissionDecision is an object whose source is a text that begins with
+// "user", or its toolDenialBeforeRun is true. A source of "config" is a
+// rule's.
+func (rec *record) personAnswered() bool {
+	if string(rec.ToolDenialBeforeRun.v) == "true" {
+		return true
+	}
+	var decision struct {
+		Source member `json:"source"`
+	}
+	v := rec.PermissionDecision.v
+	if len(v) == 0 || v.Kind() != '{' || json.Unmarshal(v, &decision, lenient) != nil {
+		return false
+	}
+	return strings.HasPrefix(decision.Source.text(), "user")
 }
 
 // callCounts gives the counts of one call from its usage. A count that is

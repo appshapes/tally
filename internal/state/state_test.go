@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -39,6 +40,13 @@ func appendTo(t *testing.T, path, body string) {
 	}
 }
 
+// readAt is a reading at t0, as the tests before step 3b had it: the
+// files left out, and the error.
+func readAt(s *Session, transcript string) ([]string, error) {
+	r, err := s.Read(transcript, t0)
+	return r.LeftOut, err
+}
+
 func on(numbers ...int64) []WorkItem {
 	items := make([]WorkItem, len(numbers))
 	for i, n := range numbers {
@@ -70,7 +78,7 @@ func TestSharesOverTwoWorkItems(t *testing.T) {
 	s := &Session{On: on(346, 349)}
 	s.Prompt(t0)
 	s.Add(reading(1_000_001))
-	s.Stop(at(240), nil)
+	s.Stop(at(240), nil, false, 0)
 	if s.Turn != nil {
 		t.Fatal("the turn is still open")
 	}
@@ -85,7 +93,7 @@ func TestSharesOverTwoWorkItems(t *testing.T) {
 	}
 	// 241 seconds over two: the first has the one that is left.
 	s.Prompt(at(300))
-	s.Stop(at(541), nil)
+	s.Stop(at(541), nil, false, 0)
 	if a, b := s.Sums["346"].Seconds, s.Sums["349"].Seconds; a != 241 || b != 240 {
 		t.Fatalf("seconds %d and %d, want 241 and 240", a, b)
 	}
@@ -96,7 +104,7 @@ func TestNothingOnGoesToNoWorkItem(t *testing.T) {
 	s := &Session{}
 	s.Prompt(t0)
 	s.Add(reading(7))
-	s.Stop(at(90), nil)
+	s.Stop(at(90), nil, false, 0)
 	if got := s.Sums[NoWorkItem]; got == nil || got.Seconds != 90 || input(s, NoWorkItem) != 7 || len(s.Sums) != 1 {
 		t.Fatalf("sums %+v", s.Sums)
 	}
@@ -117,7 +125,7 @@ func TestCountsWithNoTurnOpenAreAdded(t *testing.T) {
 func TestStopWithARunningSubagentLeavesTheTurnOpen(t *testing.T) {
 	s := &Session{On: on(346)}
 	s.Prompt(t0)
-	s.Stop(at(60), []Task{{Type: "shell", Status: "running"}, {Type: "subagent", Status: "running"}})
+	s.Stop(at(60), []Task{{Type: "shell", Status: "running"}, {Type: "subagent", Status: "running"}}, false, 0)
 	if s.Turn == nil || !s.Turn.StartedAt.Equal(t0) || s.Sums["346"] != nil {
 		t.Fatalf("turn %+v, sums %+v", s.Turn, s.Sums)
 	}
@@ -130,7 +138,7 @@ func TestStopWithARunningSubagentLeavesTheTurnOpen(t *testing.T) {
 	if s.Sums["346"].Seconds != 74 || s.Turn == nil || !s.Turn.StartedAt.Equal(at(75)) {
 		t.Fatalf("after the prompt: %d seconds, turn %+v; want 74 and a turn from second 75", s.Sums["346"].Seconds, s.Turn)
 	}
-	s.Stop(at(80), []Task{{Type: "subagent", Status: "completed"}})
+	s.Stop(at(80), []Task{{Type: "subagent", Status: "completed"}}, false, 0)
 	if s.Turn != nil || s.Sums["346"].Seconds != 79 {
 		t.Fatalf("turn %+v, seconds %d, want none and 79", s.Turn, s.Sums["346"].Seconds)
 	}
@@ -140,12 +148,12 @@ func TestStopWithARunningSubagentLeavesTheTurnOpen(t *testing.T) {
 func TestStopWithARunningShellTaskClosesTheTurn(t *testing.T) {
 	s := &Session{On: on(346)}
 	s.Prompt(t0)
-	s.Stop(at(30), []Task{{Type: "shell", Status: "running"}})
+	s.Stop(at(30), []Task{{Type: "shell", Status: "running"}}, false, 0)
 	if s.Turn != nil || s.Sums["346"].Seconds != 30 {
 		t.Fatalf("turn %+v, sums %+v", s.Turn, s.Sums["346"])
 	}
 	// A Stop with no turn open changes nothing.
-	s.Stop(at(900), nil)
+	s.Stop(at(900), nil, false, 0)
 	if s.Sums["346"].Seconds != 30 {
 		t.Fatalf("seconds %d", s.Sums["346"].Seconds)
 	}
@@ -173,10 +181,15 @@ func TestPromptClosesAnOpenTurnAtTheLastRecord(t *testing.T) {
 	if s.Sums["346"].Seconds != 45 {
 		t.Fatalf("seconds %d, want 45", s.Sums["346"].Seconds)
 	}
-	// The end of the session closes an open turn at now.
-	s.End(at(7230))
-	if s.Turn != nil || s.Sums["346"].Seconds != 75 {
-		t.Fatalf("turn %+v, seconds %d, want none and 75", s.Turn, s.Sums["346"].Seconds)
+	// The end of the session closes an open turn at the last record too:
+	// the Esc key in a turn, an hour of nothing, then the session's end,
+	// and the hour is not added.
+	r = reading(1)
+	r.LastRecord = at(7205)
+	s.Add(r)
+	s.End(at(7200 + 3600))
+	if s.Turn != nil || s.Sums["346"].Seconds != 50 {
+		t.Fatalf("turn %+v, seconds %d, want none and 50", s.Turn, s.Sums["346"].Seconds)
 	}
 }
 
@@ -209,24 +222,46 @@ func TestStartClosesAnOpenTurnAtTheLastRecord(t *testing.T) {
 	}
 }
 
-// Settle gives the seconds of an open turn so far to the old set and
-// starts the turn again at now.
-func TestSettleAddsTheSecondsSoFar(t *testing.T) {
+// Cut is what on and off do: the open turn is cut at the newest record
+// read, never after now and never before its start, and it starts again
+// at the cut.
+func TestCutAtTheLastRecord(t *testing.T) {
 	s := &Session{On: on(346)}
-	s.Settle(at(10))
+	s.Cut(at(10))
 	if s.Turn != nil || len(s.Sums) != 0 {
 		t.Fatalf("with no turn open: %+v %+v", s.Turn, s.Sums)
 	}
 	s.Prompt(t0)
-	s.Settle(at(180))
+	// No record since the turn's start: the cut is the start.
+	s.Cut(at(50))
+	if s.Sums["346"].Seconds != 0 || !s.Turn.StartedAt.Equal(t0) {
+		t.Fatalf("a cut with no record: %+v, turn %+v", s.Sums["346"], s.Turn)
+	}
+	// A call of the turn waited 20 seconds for a person: the old set has
+	// the seconds before the cut less that wait, and the turn after the
+	// cut has no wait of its own.
+	r := reading(1)
+	r.LastRecord = at(170)
+	r.Waited = 20 * time.Second
+	s.Add(r)
+	s.Cut(at(180))
 	s.SetOff([]int64{346})
 	s.SetOn(on(349))
-	if s.Sums["346"].Seconds != 180 || s.Turn == nil || !s.Turn.StartedAt.Equal(at(180)) {
+	if s.Sums["346"].Seconds != 150 || s.Turn == nil || !s.Turn.StartedAt.Equal(at(170)) || s.Turn.WaitedMS != 0 {
 		t.Fatalf("sums %+v, turn %+v", s.Sums["346"], s.Turn)
 	}
-	s.Stop(at(240), nil)
-	if s.Sums["346"].Seconds != 180 || s.Sums["349"].Seconds != 60 {
-		t.Fatalf("346 has %d and 349 has %d, want 180 and 60", s.Sums["346"].Seconds, s.Sums["349"].Seconds)
+	s.Stop(at(240), nil, false, 0)
+	if s.Sums["346"].Seconds != 150 || s.Sums["349"].Seconds != 70 {
+		t.Fatalf("346 has %d and 349 has %d, want 150 and 70", s.Sums["346"].Seconds, s.Sums["349"].Seconds)
+	}
+	// A record dated after now cuts at now.
+	s.Prompt(at(300))
+	r = reading(1)
+	r.LastRecord = at(99999)
+	s.Add(r)
+	s.Cut(at(330))
+	if s.Sums["349"].Seconds != 100 || !s.Turn.StartedAt.Equal(at(330)) {
+		t.Fatalf("a cut with a record after now: %d seconds, turn %+v", s.Sums["349"].Seconds, s.Turn)
 	}
 }
 
@@ -257,7 +292,7 @@ func TestFirstReadingOfAnUnreadFileCountsNothingBefore(t *testing.T) {
 	appendTo(t, transcript, call("msg_before_1")+call("msg_before_2"))
 	s := &Session{Unread: true, On: on(346)}
 
-	if _, err := s.Read(transcript); err != nil {
+	if _, err := readAt(s, transcript); err != nil {
 		t.Fatal(err)
 	}
 	fi, err := os.Stat(transcript)
@@ -277,7 +312,7 @@ func TestFirstReadingOfAnUnreadFileCountsNothingBefore(t *testing.T) {
 	}
 
 	appendTo(t, transcript, call("msg_after"))
-	if _, err := s.Read(transcript); err != nil {
+	if _, err := readAt(s, transcript); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.Sums["346"].Models[fable]; got.Calls != 1 || got.Input != 1 {
@@ -299,16 +334,16 @@ func TestFirstReadingOfAnUnreadFileCountsNothingBefore(t *testing.T) {
 
 	// A reading saves the path it was given, also when it is another one.
 	moved := filepath.Join(t.TempDir(), "moved.jsonl")
-	if _, err := s.Read(moved); err != nil || s.TranscriptPath != moved {
+	if _, err := readAt(s, moved); err != nil || s.TranscriptPath != moved {
 		t.Fatalf("a reading of another path: %v, path %q", err, s.TranscriptPath)
 	}
-	if _, err := s.Read(transcript); err != nil || s.TranscriptPath != transcript {
+	if _, err := readAt(s, transcript); err != nil || s.TranscriptPath != transcript {
 		t.Fatalf("a reading of the first path again: %v, path %q", err, s.TranscriptPath)
 	}
 
 	// A reading that fails leaves the session as it was.
 	before := *s
-	if _, err := s.Read(filepath.Dir(transcript)); err == nil {
+	if _, err := readAt(s, filepath.Dir(transcript)); err == nil {
 		t.Fatal("a directory was read")
 	}
 	if s.TranscriptPath != before.TranscriptPath || !reflect.DeepEqual(s.Files, before.Files) {
@@ -634,27 +669,182 @@ func TestBaselineWaitsForTheListing(t *testing.T) {
 
 	// A session with no file, at its first hook.
 	s := &Session{On: on(346)}
-	if leftOut := s.Baseline(transcript); !reflect.DeepEqual(leftOut, []string{sub}) || !s.Unread || len(s.Files) != 0 {
+	if leftOut := s.Baseline(transcript, t0); !reflect.DeepEqual(leftOut, []string{sub}) || !s.Unread || len(s.Files) != 0 || !s.CountedFrom.IsZero() {
 		t.Fatalf("a baseline with no listing: left out %v, unread %v, files %v", leftOut, s.Unread, s.Files)
 	}
 	// The next hook tries again, and counts nothing.
 	appendTo(t, transcript, call("msg_between"))
-	if leftOut, err := s.Read(transcript); err != nil || !reflect.DeepEqual(leftOut, []string{sub}) || !s.Unread || len(s.Sums) != 0 {
+	if leftOut, err := readAt(s, transcript); err != nil || !reflect.DeepEqual(leftOut, []string{sub}) || !s.Unread || len(s.Sums) != 0 {
 		t.Fatalf("a reading with no listing: %v, left out %v, unread %v, sums %v", err, leftOut, s.Unread, s.Sums)
 	}
 	// With the listing, the baseline is taken; only what comes after counts.
 	if err := os.Chmod(sub, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if leftOut, err := s.Read(transcript); err != nil || leftOut != nil || s.Unread || len(s.Files) != 2 || len(s.Sums) != 0 {
+	if r, err := s.Read(transcript, at(-7).Add(900*time.Millisecond)); err != nil || r.LeftOut != nil || !s.CountedFrom.Equal(at(-7)) {
+		t.Fatalf("the baseline's counted_from: %v, %+v, %v; want 7 seconds before t0, in whole seconds", err, r, s.CountedFrom)
+	}
+	if leftOut, err := readAt(s, transcript); err != nil || leftOut != nil || s.Unread || len(s.Files) != 2 || len(s.Sums) != 0 {
 		t.Fatalf("a reading with the listing: %v, left out %v, unread %v, files %v, sums %v", err, leftOut, s.Unread, s.Files, s.Sums)
 	}
 	appendTo(t, filepath.Join(sub, "agent-a.jsonl"), call("msg_sub_after"))
-	if _, err := s.Read(transcript); err != nil || s.Sums["346"].Models[fable].Calls != 1 {
+	if _, err := readAt(s, transcript); err != nil || s.Sums["346"].Models[fable].Calls != 1 {
 		t.Fatalf("after the baseline: %v, %+v", err, s.Sums["346"])
 	}
 	// A path that is no valid UTF-8 is an error of the reading.
-	if _, err := s.Read(filepath.Join(dir, "t\xff.jsonl")); !errors.Is(err, reader.ErrPath) {
+	if _, err := readAt(s, filepath.Join(dir, "t\xff.jsonl")); !errors.Is(err, reader.ErrPath) {
 		t.Fatalf("a path that is no valid UTF-8: %v", err)
+	}
+}
+
+// A person's answer 90 seconds after its call, in a turn of 92 seconds:
+// the turn adds 2 seconds. A wait that is longer than the turn so far
+// gives 0 seconds, never less. A wait that is read with no turn open
+// changes nothing.
+func TestWaitIsTakenOutOfTheTurn(t *testing.T) {
+	waited := func(d time.Duration) reader.Result {
+		r := reading(1)
+		r.Waited = d
+		return r
+	}
+	s := &Session{On: on(346)}
+	s.Prompt(t0)
+	s.Add(waited(90 * time.Second))
+	s.Add(waited(500 * time.Millisecond))
+	if s.Turn.WaitedMS != 90500 {
+		t.Fatalf("waited_ms %d, want 90500", s.Turn.WaitedMS)
+	}
+	s.Stop(at(92), nil, false, 0)
+	if s.Sums["346"].Seconds != 1 {
+		t.Fatalf("a turn of 92 s with 90.5 s of waiting: %d seconds, want 1", s.Sums["346"].Seconds)
+	}
+	s.Prompt(at(100))
+	s.Add(waited(90 * time.Second))
+	s.Stop(at(192), nil, false, 0)
+	if s.Sums["346"].Seconds != 3 {
+		t.Fatalf("a turn of 92 s with 90 s of waiting: %d seconds in all, want 3", s.Sums["346"].Seconds)
+	}
+
+	// Longer than the turn so far: 0, never less.
+	s.Prompt(at(200))
+	s.Add(waited(time.Hour))
+	s.Stop(at(210), nil, false, 0)
+	if s.Sums["346"].Seconds != 3 {
+		t.Fatalf("a wait longer than the turn: %d seconds in all, want 3", s.Sums["346"].Seconds)
+	}
+	// With no turn open the wait is dropped: the next turn is whole.
+	s.Add(waited(time.Hour))
+	if s.Turn != nil {
+		t.Fatal("a wait opened a turn")
+	}
+	s.Prompt(at(300))
+	if s.Turn.WaitedMS != 0 {
+		t.Fatalf("a wait read with no turn open is in the next turn: %d", s.Turn.WaitedMS)
+	}
+	s.Stop(at(310), nil, false, 0)
+	if s.Sums["346"].Seconds != 13 {
+		t.Fatalf("after a wait with no turn open: %d seconds in all, want 13", s.Sums["346"].Seconds)
+	}
+	// A prompt, a start, an end and a cut take the wait out too.
+	for name, close := range map[string]func(){
+		"a prompt": func() { s.Prompt(at(5000)) },
+		"a start":  func() { s.Start(at(5000)) },
+		"an end":   func() { s.End(at(5000)) },
+		"a cut":    func() { s.Cut(at(5000)) },
+	} {
+		before := s.Sums["346"].Seconds
+		s.Turn = &Turn{StartedAt: at(1000)}
+		r := waited(40 * time.Second)
+		r.LastRecord = at(1050)
+		s.Add(r)
+		close()
+		if got := s.Sums["346"].Seconds - before; got != 10 {
+			t.Fatalf("%s: %d seconds, want 10", name, got)
+		}
+	}
+}
+
+// A Stop that closes a turn keeps its time; a Stop that another hook
+// turned back adds the seconds since then, less this reading's wait.
+func TestStopThatWasTurnedBack(t *testing.T) {
+	s := &Session{On: on(346)}
+	// With no Stop before it, there is nothing to count from.
+	s.Stop(at(5), nil, true, 0)
+	if len(s.Sums) != 0 || !s.StoppedAt.IsZero() {
+		t.Fatalf("a turned-back Stop with no Stop before: %+v, %v", s.Sums, s.StoppedAt)
+	}
+	s.Prompt(t0)
+	s.Stop(at(1), nil, false, 0)
+	s.Stop(at(11), nil, true, 0)
+	if s.Sums["346"].Seconds != 11 || !s.StoppedAt.Equal(at(11)) {
+		t.Fatalf("after the turned-back Stop: %d seconds, stopped_at %v", s.Sums["346"].Seconds, s.StoppedAt)
+	}
+	// Turned back once more, with 4 seconds of waiting in its reading.
+	s.Stop(at(21), nil, true, 4*time.Second)
+	if s.Sums["346"].Seconds != 17 {
+		t.Fatalf("with a wait: %d seconds, want 17", s.Sums["346"].Seconds)
+	}
+	s.Stop(at(31), nil, true, time.Hour)
+	if s.Sums["346"].Seconds != 17 {
+		t.Fatalf("with a wait longer than the time: %d seconds, want 17", s.Sums["346"].Seconds)
+	}
+	// A Stop that leaves the turn open for a subagent keeps no time.
+	s.Prompt(at(100))
+	if !s.StoppedAt.IsZero() {
+		t.Fatal("a prompt left stopped_at")
+	}
+	s.Stop(at(110), []Task{{Type: "subagent", Status: "running"}}, false, 0)
+	if !s.StoppedAt.IsZero() || s.Turn == nil {
+		t.Fatalf("a Stop with a running subagent: stopped_at %v, turn %+v", s.StoppedAt, s.Turn)
+	}
+	// A start and an end remove it.
+	for name, remove := range map[string]func(){"a start": func() { s.Start(at(300)) }, "an end": func() { s.End(at(300)) }} {
+		s.Turn, s.StoppedAt = nil, at(200)
+		remove()
+		if !s.StoppedAt.IsZero() {
+			t.Fatalf("%s left stopped_at", name)
+		}
+	}
+}
+
+// A session file of the build before, with none of the four new members,
+// is read, used and written. The new members are left out when they are
+// empty.
+func TestFileOfTheBuildBefore(t *testing.T) {
+	d, home := dirIn(t)
+	transcript := filepath.Join(home, "t.jsonl")
+	appendTo(t, transcript, call("msg_a"))
+	if err := d.Update("s-1", func(*Session, bool) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	old := `{"v":1,"session_id":"s-1","transcript_path":"` + transcript + `","files":{"` + transcript + `":{"offset":0,"last_ids":[]}},` +
+		`"on":[{"number":346,"id":""}],"turn":{"started_at":"2026-11-27T12:00:00Z"},"sums":{"346":{"seconds":5,"models":{}}}}`
+	if err := os.WriteFile(d.path("s-1"), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Update("s-1", func(s *Session, isNew bool) error {
+		if isNew || !s.CountedFrom.IsZero() || !s.StoppedAt.IsZero() || s.Turn.WaitedMS != 0 {
+			t.Fatalf("the old file as read: %+v", s)
+		}
+		if _, err := s.Read(transcript, at(10)); err != nil {
+			return err
+		}
+		s.End(at(10))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := d.Load("s-1")
+	if err != nil || s.Sums["346"].Models[fable].Calls != 1 || s.Turn != nil {
+		t.Fatalf("after its use: %+v, %v", s, err)
+	}
+	data, _ := os.ReadFile(d.path("s-1"))
+	for _, member := range []string{"counted_from", "stopped_at", "waited_ms", "unread", "turn"} {
+		if strings.Contains(string(data), `"`+member+`"`) {
+			t.Fatalf("the file has an empty %s: %s", member, data)
+		}
+	}
+	if !strings.Contains(string(data), `"call_at":"2026-11-27T12:00:00Z"`) {
+		t.Fatalf("the file has no call_at: %s", data)
 	}
 }

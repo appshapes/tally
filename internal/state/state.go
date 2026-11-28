@@ -73,6 +73,9 @@ type WorkItem struct {
 // a member `waiting` here; it is passed over.
 type Turn struct {
 	StartedAt time.Time `json:"started_at"`
+	// WaitedMS is the time, in milliseconds, that tool calls of this turn
+	// waited for a person. It is taken out when the turn is closed or cut.
+	WaitedMS int64 `json:"waited_ms,omitzero"`
 }
 
 // Sum is what a session added to one work item.
@@ -90,10 +93,17 @@ type Session struct {
 	// to its size, and nothing before that is counted.
 	Unread bool `json:"unread,omitzero"`
 	// TranscriptPath is the transcript a hook was handed.
-	TranscriptPath string                      `json:"transcript_path,omitzero"`
-	Files          map[string]reader.FileState `json:"files"`
-	On             []WorkItem                  `json:"on"`
-	Turn           *Turn                       `json:"turn,omitzero"`
+	TranscriptPath string `json:"transcript_path,omitzero"`
+	// CountedFrom is the time, in whole seconds, at which a hook made the
+	// file or gave a file that a command made its baseline. A record that
+	// is older is of a session before this one, and is passed over.
+	CountedFrom time.Time `json:"counted_from,omitzero"`
+	// StoppedAt is the time at which a Stop last closed a turn. A Stop
+	// that another plugin's hook turned back counts from it.
+	StoppedAt time.Time                   `json:"stopped_at,omitzero"`
+	Files     map[string]reader.FileState `json:"files"`
+	On        []WorkItem                  `json:"on"`
+	Turn      *Turn                       `json:"turn,omitzero"`
 	// LastRecordAt is the newest timestamp of any record read so far.
 	LastRecordAt time.Time `json:"last_record_at,omitzero"`
 	// Sums has what was added to each work item, by its number. The key ""

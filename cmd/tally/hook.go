@@ -35,8 +35,10 @@ type hookInput struct {
 	TranscriptPath jsontext.Value `json:"transcript_path"`
 	// Source is a SessionStart's: startup, resume, clear or compact.
 	Source jsontext.Value `json:"source"`
-	// BackgroundTasks is a Stop's.
+	// BackgroundTasks is a Stop's, and so is StopHookActive: another
+	// plugin's hook turned the Stop before this one back.
 	BackgroundTasks jsontext.Value `json:"background_tasks"`
+	StopHookActive  jsontext.Value `json:"stop_hook_active"`
 }
 
 // lenientInput is how a hook's input is decoded: a text that is no valid
@@ -120,23 +122,28 @@ func (a app) runHook(event string) error {
 	}
 	source, _ := text(in.Source)
 	tasks := backgroundTasks(in.BackgroundTasks)
+	// Any shape of the member but true is false.
+	turnedBack := string(in.StopHookActive) == "true"
 	dir, err := state.In(a.env("HOME"))
 	if err != nil {
 		return err
 	}
 	var leftOut []string
 	err = dir.Update(sessionID, func(s *state.Session, isNew bool) error {
+		// The reading comes first, then the turn rule.
+		now := a.now()
+		var reading state.Reading
 		if isNew {
 			// A session with no file has no reading yet: what it spent
 			// before now is no work item's.
-			leftOut = s.Baseline(transcript)
+			reading.LeftOut = s.Baseline(transcript, now)
 		} else {
 			var err error
-			if leftOut, err = s.Read(transcript); err != nil {
+			if reading, err = s.Read(transcript, now); err != nil {
 				return err
 			}
 		}
-		now := a.now()
+		leftOut = reading.LeftOut
 		switch event {
 		case eventSessionStart:
 			// Only a new process closes a turn that was left open. A
@@ -148,7 +155,7 @@ func (a app) runHook(event string) error {
 		case eventUserPromptSubmit:
 			s.Prompt(now)
 		case eventStop:
-			s.Stop(now, tasks)
+			s.Stop(now, tasks, turnedBack, reading.Waited)
 		case eventSessionEnd:
 			s.End(now)
 		}

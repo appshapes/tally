@@ -18,14 +18,14 @@ func second(t time.Time) time.Time { return t.UTC().Truncate(time.Second) }
 
 // Baseline is what a hook does for a session that has no reading yet: a
 // session with no file, or one whose file a command made. It saves the
-// transcript's path, sets each file's offset to the file's size, and
-// removes the unread mark. What the session spent before is no work
-// item's.
+// transcript's path, sets each file's offset to the file's size, removes
+// the unread mark, and keeps now as the time the session is counted from.
+// What the session spent before is no work item's.
 //
 // The baseline needs the listing of the subagents folder. When the folder
 // cannot be listed, the session is marked unread, so that the next hook
 // tries again, and the folder's path is given.
-func (s *Session) Baseline(transcript string) (leftOut []string) {
+func (s *Session) Baseline(transcript string, now time.Time) (leftOut []string) {
 	s.TranscriptPath = transcript
 	files, folder, ok := reader.Ends(transcript)
 	if !ok {
@@ -34,34 +34,44 @@ func (s *Session) Baseline(transcript string) (leftOut []string) {
 	}
 	s.Files = files
 	s.Unread = false
+	s.CountedFrom = second(now)
 	return nil
 }
 
-// Read is the reading of a hook. It saves the transcript's path, reads
-// what was written since the last reading, and adds the counts to the
-// work items the session is on. For a file that a command made it is the
-// baseline, and counts nothing. It gives the subagent files that were
-// left out. On an error the session is as it was.
-func (s *Session) Read(transcript string) (leftOut []string, err error) {
+// Reading is what one reading gave beside the counts.
+type Reading struct {
+	// LeftOut has the subagent files that could not be used.
+	LeftOut []string
+	// Waited is the time that tool calls waited for a person.
+	Waited time.Duration
+}
+
+// Read is the reading of a hook or of a command. It saves the
+// transcript's path, reads what was written since the last reading, and
+// adds the counts to the work items the session is on. For a file that a
+// command made it is the baseline, and counts nothing. On an error the
+// session is as it was.
+func (s *Session) Read(transcript string, now time.Time) (Reading, error) {
 	if !utf8.ValidString(transcript) {
-		return nil, reader.ErrPath
+		return Reading{}, reader.ErrPath
 	}
 	if s.Unread {
-		return s.Baseline(transcript), nil
+		return Reading{LeftOut: s.Baseline(transcript, now)}, nil
 	}
-	res, err := reader.Read(transcript, s.Files)
+	res, err := reader.Read(transcript, s.Files, s.CountedFrom)
 	if err != nil {
-		return nil, err
+		return Reading{}, err
 	}
 	s.TranscriptPath = transcript
 	s.Add(res)
-	return res.LeftOut, nil
+	return Reading{LeftOut: res.LeftOut, Waited: res.Waited}, nil
 }
 
 // Add adds one reading: the counts go to each work item the session is on,
 // in equal shares, or to "no work item" with nothing on. They are added
 // whether a turn is open or not. The files' states and the newest time
-// read are saved.
+// read are saved. The time that calls waited for a person is added to the
+// open turn's; with no turn open it is dropped.
 func (s *Session) Add(res reader.Result) {
 	for model, counts := range res.Models {
 		for i, key := range s.keys() {
@@ -77,22 +87,15 @@ func (s *Session) Add(res reader.Result) {
 	if t := second(res.LastRecord); !res.LastRecord.IsZero() && t.After(s.LastRecordAt) {
 		s.LastRecordAt = t
 	}
-}
-
-// An open turn is closed at now only by a Stop or by the session's end. A
-// prompt and a session's start close it at the newest record that was
-// read, because nothing else says how long the session went on working.
-
-// Prompt is the turn rule of a prompt, after the reading. A turn is open
-// at a prompt when no Stop closed it: the user interrupted it, or a
-// subagent still worked at its Stop. It is closed at the newest time read,
-// never at now. Then a new turn is opened at now.
-func (s *Session) Prompt(now time.Time) {
-	if s.Turn != nil {
-		s.closeTurn(s.lastRecord(now))
+	if s.Turn != nil && res.Waited > 0 {
+		s.Turn.WaitedMS += res.Waited.Milliseconds()
 	}
-	s.Turn = &Turn{StartedAt: second(now)}
 }
+
+// Only a Stop closes a turn at now. A prompt, a session's start, a
+// session's end and a change of the set close or cut it at the newest
+// record that was read, because nothing else says how long the session
+// went on working.
 
 // lastRecord gives the newest time read, and now when a record's time is
 // after now: a clock that was wrong must not add time that did not pass.
@@ -103,14 +106,27 @@ func (s *Session) lastRecord(now time.Time) time.Time {
 	return s.LastRecordAt
 }
 
-// Start is the turn rule of a session's start, after the reading, for a
-// session that has a reading. A turn that is open then was left by a
+// Prompt is the turn rule of a prompt, after the reading. A turn is open
+// at a prompt when no Stop closed it: the user interrupted it, or a
+// subagent still worked at its Stop. It is closed at the newest time read.
+// Then a new turn is opened at now.
+func (s *Session) Prompt(now time.Time) {
+	if s.Turn != nil {
+		s.closeTurn(s.lastRecord(now))
+	}
+	s.Turn = &Turn{StartedAt: second(now)}
+	s.StoppedAt = time.Time{}
+}
+
+// Start is the turn rule of a session's start with the source startup or
+// resume, after the reading. A turn that is open then was left by a
 // process that ended with no SessionEnd: it is closed at the newest time
-// read, never at now, so a turn left open a day ago adds no day.
+// read, so a turn left open a day ago adds no day.
 func (s *Session) Start(now time.Time) {
 	if s.Turn != nil {
 		s.closeTurn(s.lastRecord(now))
 	}
+	s.StoppedAt = time.Time{}
 }
 
 // Task is one background task that a Stop names.
@@ -122,11 +138,20 @@ type Task struct {
 }
 
 // Stop is the turn rule of a Stop, after the reading. When a subagent
-// still runs, the turn stays open. Otherwise the turn is closed at now. A
-// running shell task does not keep a turn open: a server left running in
-// the background is not work.
-func (s *Session) Stop(now time.Time, background []Task) {
+// still runs, the turn stays open. Otherwise the turn is closed at now,
+// and the session keeps that time. A running shell task does not keep a
+// turn open: a server left running in the background is not work.
+//
+// turnedBack is the input's stop_hook_active: another plugin's hook turned
+// the Stop before this one back, and the model went on with no prompt. A
+// Stop like that, which finds no turn open, adds the seconds since the
+// Stop before it, less the time this reading's calls waited for a person.
+func (s *Session) Stop(now time.Time, background []Task, turnedBack bool, waited time.Duration) {
 	if s.Turn == nil {
+		if turnedBack && !s.StoppedAt.IsZero() {
+			s.addSeconds(wholeSeconds(second(now).Sub(s.StoppedAt) - waited))
+			s.StoppedAt = second(now)
+		}
 		return
 	}
 	for _, task := range background {
@@ -135,24 +160,36 @@ func (s *Session) Stop(now time.Time, background []Task) {
 		}
 	}
 	s.closeTurn(now)
+	s.StoppedAt = second(now)
 }
 
-// End is the turn rule of a session's end: an open turn is closed at now.
+// End is the turn rule of a session's end, after the reading: an open
+// turn is closed at the newest time read. The records that a session's
+// end appends carry no time, so an Esc and a late exit add no wait.
 func (s *Session) End(now time.Time) {
 	if s.Turn != nil {
-		s.closeTurn(now)
+		s.closeTurn(s.lastRecord(now))
 	}
+	s.StoppedAt = time.Time{}
 }
 
-// Settle is what `on` and `off` do before they change the set: the
-// seconds of an open turn so far go to the work items the session is on
-// now, and the turn starts again at now.
-func (s *Session) Settle(now time.Time) {
+// Cut is what `on` and `off` do before they change the set, after their
+// own reading: the open turn is cut at the newest time read, never before
+// its start. The seconds before the cut, less the time its calls waited,
+// go to the work items the session is on now, and the turn starts again
+// at the cut. So a command that waits at its own permission dialog gives
+// that wait to neither set: the wait is after the cut, and the command's
+// result takes it out when it is read.
+func (s *Session) Cut(now time.Time) {
 	if s.Turn == nil {
 		return
 	}
-	s.closeTurn(now)
-	s.Turn = &Turn{StartedAt: second(now)}
+	cut := second(s.lastRecord(now))
+	if cut.Before(s.Turn.StartedAt) {
+		cut = s.Turn.StartedAt
+	}
+	s.closeTurn(cut)
+	s.Turn = &Turn{StartedAt: cut}
 }
 
 // SetOn adds work items to the set. One that is on already keeps its
@@ -194,18 +231,28 @@ func (s *Session) SetOff(numbers []int64) {
 	s.On = kept
 }
 
-// closeTurn adds the turn's seconds, from its start to at, to the work
-// items the session is on, and ends the turn. The seconds are whole and
-// never less than 0.
+// closeTurn adds the turn's seconds, from its start to at, less the time
+// its calls waited for a person, to the work items the session is on, and
+// ends the turn.
 func (s *Session) closeTurn(at time.Time) {
-	seconds := int64(second(at).Sub(s.Turn.StartedAt) / time.Second)
-	if seconds < 0 {
-		seconds = 0
+	worked := second(at).Sub(s.Turn.StartedAt) - time.Duration(s.Turn.WaitedMS)*time.Millisecond
+	s.addSeconds(wholeSeconds(worked))
+	s.Turn = nil
+}
+
+// wholeSeconds gives a time in whole seconds, and never less than 0.
+func wholeSeconds(d time.Duration) int64 {
+	if d < 0 {
+		return 0
 	}
+	return int64(d / time.Second)
+}
+
+// addSeconds adds seconds to the work items the session is on, in shares.
+func (s *Session) addSeconds(seconds int64) {
 	for i, key := range s.keys() {
 		s.sum(key).Seconds += share(seconds, len(s.keys()), i)
 	}
-	s.Turn = nil
 }
 
 // keys gives the keys of the sums that a count is added to now: the

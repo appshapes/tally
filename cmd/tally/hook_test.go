@@ -70,14 +70,27 @@ func TestHooksCountTurnsAndNotTheWait(t *testing.T) {
 	if got := s.Sums["346"]; got.Seconds != 150 || got.Models[fable].Calls != 3 || got.Models[fable].Input != 3000 || s.Turn != nil {
 		t.Fatalf("after two turns: %+v, turn %+v; want 150 seconds and 3 calls", got, s.Turn)
 	}
-	// The end of the session closes a turn that is open, at now.
+	// A prompt with a turn open closes it at the newest record as it is
+	// after the prompt's own reading: the reading comes before the rule.
+	w.at(760)
+	w.fire("UserPromptSubmit", in)
+	appendTo(t, transcript, `{"type":"user","timestamp":"2026-11-27T12:12:55.000Z"}`+"\n")
+	w.at(790)
+	w.fire("UserPromptSubmit", in)
+	if s := w.session(); s.Sums["346"].Seconds != 165 {
+		t.Fatalf("a prompt with a turn open: %d seconds, want 165", s.Sums["346"].Seconds)
+	}
+	w.fire("Stop", in)
+	// The end of the session closes a turn that is open at the newest
+	// record: an Esc in a turn, an hour of nothing, then the session's end.
 	w.at(800)
 	w.fire("UserPromptSubmit", in)
-	w.at(820)
+	appendTo(t, transcript, `{"type":"user","timestamp":"2026-11-27T12:13:30.000Z"}`+"\n")
+	w.at(4420)
 	w.fire("SessionEnd", in)
 	s = w.session()
-	if s.Turn != nil || s.Sums["346"].Seconds != 170 {
-		t.Fatalf("after SessionEnd: turn %+v, %d seconds, want none and 170", s.Turn, s.Sums["346"].Seconds)
+	if s.Turn != nil || s.Sums["346"].Seconds != 175 {
+		t.Fatalf("after SessionEnd: turn %+v, %d seconds, want none and 175", s.Turn, s.Sums["346"].Seconds)
 	}
 	if len(s.Sums) != 1 {
 		t.Fatalf("something went to another key: %+v", s.Sums)
@@ -340,5 +353,87 @@ func TestPluginFiles(t *testing.T) {
 	data, err = os.ReadFile(filepath.Join("..", "..", "plugin", ".claude-plugin", "plugin.json"))
 	if err != nil || json.Unmarshal(data, &manifest) != nil || manifest.Name != "tally" || manifest.Version != "0.0.0" || manifest.Description == "" {
 		t.Fatalf("plugin.json: %v, %+v", err, manifest)
+	}
+}
+
+// A Stop that closes a turn after 1 second, then a Stop with
+// stop_hook_active true ten seconds later: 11 seconds in all. The same
+// second Stop with stop_hook_active false, or of another shape, adds
+// nothing of that time; so does one after a prompt in between.
+func TestStopThatAnotherHookTurnedBack(t *testing.T) {
+	for name, c := range map[string]struct {
+		second string
+		prompt bool
+		want   int64
+	}{
+		"turned back":         {`,"stop_hook_active":true`, false, 11},
+		"turned back, a wait": {`,"stop_hook_active":true`, false, 5},
+		"not turned back":     {`,"stop_hook_active":false`, false, 1},
+		"no member":           {``, false, 1},
+		"a text":              {`,"stop_hook_active":"true"`, false, 1},
+		"a prompt in between": {`,"stop_hook_active":true`, true, 4},
+	} {
+		w := newWorld(t)
+		transcript := filepath.Join(w.home, "t.jsonl")
+		in := input(transcript, "")
+		w.fire("SessionStart", input(transcript, `,"source":"startup"`))
+		w.ok("on", "346")
+		w.at(0)
+		w.fire("UserPromptSubmit", in)
+		w.at(1)
+		w.fire("Stop", input(transcript, `,"stop_hook_active":false`))
+		if s := w.session(); !s.StoppedAt.Equal(t0.Add(time.Second)) {
+			t.Fatalf("%s: stopped_at %v", name, s.StoppedAt)
+		}
+		if c.prompt {
+			w.at(8)
+			w.fire("UserPromptSubmit", in)
+			if s := w.session(); !s.StoppedAt.IsZero() {
+				t.Fatalf("%s: a prompt left stopped_at", name)
+			}
+		}
+		if name == "turned back, a wait" {
+			// A call of the turned-back part waited 6 seconds for a person.
+			appendTo(t, transcript, stamped("msg_asks", 2)+`{"type":"user","timestamp":"2026-11-27T12:00:08.000Z","toolDenialBeforeRun":true}`+"\n")
+		}
+		w.at(11)
+		w.fire("Stop", input(transcript, c.second))
+		if got := w.session().Sums["346"].Seconds; got != c.want {
+			t.Fatalf("%s: %d seconds, want %d", name, got, c.want)
+		}
+	}
+}
+
+// A hook keeps the time it made the file as counted_from, and a record of
+// a session before it, which turns up in the transcript later, is not
+// counted: a forked session that made one call has one.
+func TestHookPassesOverTheSessionBefore(t *testing.T) {
+	w := newWorld(t)
+	transcript := filepath.Join(w.home, "t.jsonl")
+	in := input(transcript, "")
+	w.at(100)
+	w.fire("SessionStart", input(transcript, `,"source":"fork"`))
+	if s := w.session(); !s.CountedFrom.Equal(t0.Add(100*time.Second)) || len(s.Files) != 0 {
+		t.Fatalf("after the first hook: counted_from %v, files %v", s.CountedFrom, s.Files)
+	}
+	w.fire("UserPromptSubmit", in)
+	// The transcript is made now, with the old session's four calls.
+	appendTo(t, transcript, stamped("msg_old_1", 10)+stamped("msg_old_2", 20)+stamped("msg_old_3", 30)+stamped("msg_old_4", 40)+stamped("msg_own", 103))
+	w.at(105)
+	w.fire("Stop", in)
+	s := w.session()
+	if got := s.Sums[state.NoWorkItem]; got.Models[fable].Calls != 1 || got.Seconds != 5 {
+		t.Fatalf("the forked session: %+v, want one call and 5 seconds", got)
+	}
+	// A file that a command made gets counted_from at its first hook.
+	other := newWorld(t)
+	other.ok("on", "346")
+	if s := other.session(); !s.CountedFrom.IsZero() {
+		t.Fatalf("a file that a command made has counted_from %v", s.CountedFrom)
+	}
+	other.at(50)
+	other.fire("UserPromptSubmit", input(filepath.Join(other.home, "t.jsonl"), ""))
+	if s := other.session(); !s.CountedFrom.Equal(t0.Add(50 * time.Second)) {
+		t.Fatalf("after its first hook: counted_from %v", s.CountedFrom)
 	}
 }

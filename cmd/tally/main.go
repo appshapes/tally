@@ -180,8 +180,8 @@ func (a app) off(words []string) int {
 
 // change is `on` and `off`: it settles, then changes the set, then prints
 // the set. A file it makes is marked unread. To settle is to read and add
-// the tokens to the old set, and to add the seconds of an open turn so
-// far; it needs the transcript's path, which a hook saved.
+// the tokens to the old set, and to cut an open turn at the newest record
+// read; it needs the transcript's path, which a hook saved.
 func (a app) change(id string, dir state.Dir, set func(*state.Session)) int {
 	var now []state.WorkItem
 	err := dir.Update(id, func(s *state.Session, isNew bool) error {
@@ -189,12 +189,13 @@ func (a app) change(id string, dir state.Dir, set func(*state.Session)) int {
 			s.Unread = true
 		}
 		if s.TranscriptPath != "" && !s.Unread {
-			leftOut, err := s.Read(s.TranscriptPath)
+			now := a.now()
+			reading, err := s.Read(s.TranscriptPath, now)
 			if err != nil {
 				return err
 			}
-			a.sayLeftOut(leftOut)
-			s.Settle(a.now())
+			a.sayLeftOut(reading.LeftOut)
+			s.Cut(now)
 		}
 		set(s)
 		now = s.On

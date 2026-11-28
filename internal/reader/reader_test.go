@@ -64,7 +64,7 @@ func appendTo(t *testing.T, path string, body []byte) {
 
 func read(t *testing.T, path string, saved map[string]FileState) Result {
 	t.Helper()
-	res, err := Read(path, saved)
+	res, err := Read(path, saved, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestShorterFileIsReadFromTheStart(t *testing.T) {
 	}
 	res := read(t, path, first.Files)
 	wantModels(t, res, map[string]Counts{haiku: one(2)})
-	if got, want := res.Files[path], (FileState{Offset: int64(len(body)), LastIDs: []string{"msg_02", "msg_new"}}); !reflect.DeepEqual(got, want) {
+	if got, want := res.Files[path], (FileState{Offset: int64(len(body)), LastIDs: []string{"msg_02", "msg_new"}, CallAt: time.Date(2026, 11, 27, 13, 0, 0, 0, time.UTC)}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("state %+v, want %+v", got, want)
 	}
 }
@@ -346,7 +346,7 @@ func TestTranscriptThatIsNotThereOrNoFile(t *testing.T) {
 	dir := t.TempDir()
 	saved := map[string]FileState{"another file": {Offset: 7, LastIDs: []string{"msg_x"}}}
 
-	res, err := Read(filepath.Join(dir, "none.jsonl"), saved)
+	res, err := Read(filepath.Join(dir, "none.jsonl"), saved, time.Time{})
 	if err != nil {
 		t.Fatalf("a transcript that does not exist: %v", err)
 	}
@@ -363,7 +363,7 @@ func TestTranscriptThatIsNotThereOrNoFile(t *testing.T) {
 	write(t, filepath.Join(sub, "agent-a.jsonl"), call("msg_s", haiku))
 	wantModels(t, read(t, filepath.Join(dir, "none.jsonl"), saved), map[string]Counts{})
 
-	if res, err := Read(dir, saved); !errors.Is(err, ErrNotRegular) || res.Files != nil || res.Models != nil {
+	if res, err := Read(dir, saved, time.Time{}); !errors.Is(err, ErrNotRegular) || res.Files != nil || res.Models != nil {
 		t.Fatalf("a directory: %v, %+v", err, res)
 	}
 	target := filepath.Join(dir, "target.jsonl")
@@ -372,7 +372,7 @@ func TestTranscriptThatIsNotThereOrNoFile(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Read(link, saved); !errors.Is(err, ErrNotRegular) {
+	if _, err := Read(link, saved, time.Time{}); !errors.Is(err, ErrNotRegular) {
 		t.Fatalf("a symlink: %v", err)
 	}
 }
@@ -634,7 +634,7 @@ func TestEndsIsEachFilesSize(t *testing.T) {
 // a transcript with such a path is an error of the reading.
 func TestPathThatIsNoValidUTF8(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := Read(filepath.Join(dir, "t\xff.jsonl"), nil); !errors.Is(err, ErrPath) {
+	if _, err := Read(filepath.Join(dir, "t\xff.jsonl"), nil, time.Time{}); !errors.Is(err, ErrPath) {
 		t.Fatalf("a transcript with such a path: %v", err)
 	}
 	path := filepath.Join(dir, "t.jsonl")
@@ -654,5 +654,174 @@ func TestPathThatIsNoValidUTF8(t *testing.T) {
 	}
 	if ends, _, ok := Ends(path); !ok || len(ends) != 1 {
 		t.Fatalf("ends %v, %v", ends, ok)
+	}
+}
+
+// rec is one record, as a line: an assistant record with a call of input
+// 1 when id is set, else a record of the given type with the given rest.
+func rec(kind, stamp, rest string) string {
+	return `{"type":"` + kind + `","timestamp":"2026-11-27T` + stamp + `Z"` + rest + `}` + "\n"
+}
+
+func callAt(id, stamp string) string {
+	return rec("assistant", stamp, `,"message":{"id":"`+id+`","model":"`+fable+`","usage":{"input_tokens":1}}`)
+}
+
+const (
+	byUser   = `,"permissionDecision":{"decision":"accept","source":"user_temporary"}`
+	byRule   = `,"permissionDecision":{"decision":"accept","source":"config"}`
+	denied   = `,"toolDenialBeforeRun":true`
+	noAnswer = ``
+)
+
+// The time from a call to a person's answer is the wait. A result with
+// toolDenialBeforeRun is a person's answer too. A result whose source is
+// config is a rule's, and takes nothing out; so does a result with neither
+// member.
+func TestWaitForAPersonsAnswer(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer string
+		want   time.Duration
+	}{
+		"a person allowed it":  {byUser, 90 * time.Second},
+		"a person denied it":   {denied, 90 * time.Second},
+		"a rule allowed it":    {byRule, 0},
+		"a plain result":       {noAnswer, 0},
+		"a source of a number": {`,"permissionDecision":{"source":7}`, 0},
+		"a decision of a text": {`,"permissionDecision":"user"`, 0},
+		"a denial of a text":   {`,"toolDenialBeforeRun":"true"`, 0},
+	} {
+		path := filepath.Join(t.TempDir(), "t.jsonl")
+		write(t, path, rec("user", "12:00:00.000", "")+callAt("msg_a", "12:00:01.500")+rec("user", "12:01:31.500", c.answer))
+		res := read(t, path, nil)
+		if res.Waited != c.want {
+			t.Fatalf("%s: waited %v, want %v", name, res.Waited, c.want)
+		}
+		wantModels(t, res, map[string]Counts{fable: {Calls: 1, Input: 1}})
+	}
+}
+
+// Two person's answers to one message, 60 and 120 seconds after the call:
+// 120 seconds are taken out, not 180. An answer dated before the call
+// takes nothing out.
+func TestTwoAnswersToOneMessage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	write(t, path, callAt("msg_a", "12:00:00.000")+rec("user", "12:01:00.000", byUser)+rec("user", "12:02:00.000", byUser))
+	res := read(t, path, nil)
+	if res.Waited != 120*time.Second {
+		t.Fatalf("waited %v, want 120 s", res.Waited)
+	}
+	if want := time.Date(2026, 11, 27, 12, 2, 0, 0, time.UTC); !res.Files[path].CallAt.Equal(want) {
+		t.Fatalf("call_at %v, want %v", res.Files[path].CallAt, want)
+	}
+	// The call's time is the newest assistant record's: one that is dated
+	// before a record already read does not move it back. And a record
+	// that is not counted (an id read before, an error text) still is a
+	// call's record.
+	order := filepath.Join(t.TempDir(), "t.jsonl")
+	write(t, order, callAt("msg_a", "12:00:00.000")+rec("user", "12:01:00.000", byUser)+callAt("msg_b", "12:00:10.000")+rec("user", "12:02:00.000", byUser))
+	if res := read(t, order, nil); res.Waited != 120*time.Second {
+		t.Fatalf("an assistant record dated before the answer: waited %v, want 120 s", res.Waited)
+	}
+	again := filepath.Join(t.TempDir(), "t.jsonl")
+	write(t, again, callAt("msg_a", "12:00:00.000")+callAt("msg_a", "12:00:30.000")+rec("user", "12:01:00.000", byUser)+
+		rec("assistant", "12:01:10.000", `,"message":{"id":"msg_error","model":"<synthetic>","usage":{"input_tokens":0}}`)+rec("user", "12:01:15.000", denied))
+	if res := read(t, again, nil); res.Waited != 35*time.Second {
+		t.Fatalf("records that are not counted: waited %v, want 35 s", res.Waited)
+	}
+	early := filepath.Join(t.TempDir(), "t.jsonl")
+	write(t, early, rec("user", "11:00:00.000", byUser)+callAt("msg_a", "12:00:00.000")+rec("user", "11:59:00.000", byUser))
+	if res := read(t, early, nil); res.Waited != 0 {
+		t.Fatalf("an answer dated before the call: waited %v", res.Waited)
+	}
+}
+
+// A call that is read in one reading and its answer in the next: the wait
+// is taken out. The call's time is saved with the record's own precision.
+func TestAnswerInALaterReadingThanItsCall(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	write(t, path, callAt("msg_a", "12:00:01.250"))
+	first := read(t, path, nil)
+	if want := time.Date(2026, 11, 27, 12, 0, 1, 250e6, time.UTC); first.Waited != 0 || !first.Files[path].CallAt.Equal(want) {
+		t.Fatalf("after the call: waited %v, call_at %v", first.Waited, first.Files[path].CallAt)
+	}
+	appendTo(t, path, []byte(rec("user", "13:00:01.750", byUser)))
+	second := read(t, path, first.Files)
+	if want := time.Hour + 500*time.Millisecond; second.Waited != want {
+		t.Fatalf("waited %v, want %v", second.Waited, want)
+	}
+	wantModels(t, second, map[string]Counts{})
+}
+
+// A subagent file that begins with a copy of a message the transcript
+// holds: the call is counted once. Also when the copy is read one reading
+// later than the message.
+func TestCopyOfAMessageInASubagentFileIsCountedOnce(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "t.jsonl")
+	sub := filepath.Join(dir, "t", "subagents")
+	if err := os.MkdirAll(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fork := filepath.Join(sub, "agent-fork.jsonl")
+	// In one reading: twelve calls in the transcript, so that the copied
+	// message is no more among its newest ids, then the fork's file.
+	body := callAt("msg_parent", "12:00:00.000")
+	for i := 0; i < 12; i++ {
+		body += callAt("msg_later_"+string(rune('a'+i)), "12:00:01.000")
+	}
+	write(t, path, body)
+	write(t, fork, `{"type":"fork-context-ref"}`+"\n"+callAt("msg_parent", "12:00:00.000")+callAt("msg_fork_own", "12:00:05.000"))
+	res := read(t, path, nil)
+	wantModels(t, res, map[string]Counts{fable: {Calls: 14, Input: 14}})
+	if got, want := res.Files[fork].LastIDs, []string{"msg_parent", "msg_fork_own"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the fork's ids %v, want %v", got, want)
+	}
+
+	// One reading later: the message is among the transcript's saved ids.
+	second := filepath.Join(sub, "agent-fork-2.jsonl")
+	write(t, second, callAt("msg_later_l", "12:00:01.000")+callAt("msg_fork_2_own", "12:00:09.000"))
+	res2 := read(t, path, res.Files)
+	wantModels(t, res2, map[string]Counts{fable: {Calls: 1, Input: 1}})
+	// A message that only this file holds twice is counted once, as before.
+	appendTo(t, second, []byte(callAt("msg_fork_2_own", "12:00:09.100")))
+	wantModels(t, read(t, path, res2.Files), map[string]Counts{})
+}
+
+// A transcript that turns up with four calls older than counted_from and
+// one newer: one call is counted, and the old records move no time and
+// take no wait out. A record with no timestamp is read as before.
+func TestRecordsOlderThanCountedFromArePassedOver(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "t.jsonl")
+	write(t, path, callAt("msg_old_1", "09:00:00.000")+rec("user", "09:30:00.000", byUser)+
+		callAt("msg_old_2", "09:31:00.000")+callAt("msg_old_3", "09:32:00.000")+callAt("msg_old_4", "11:59:59.999")+
+		rec("user", "12:00:00.000", byUser)+
+		callAt("msg_new", "12:00:05.000")+rec("user", "12:00:25.000", byUser)+
+		`{"type":"assistant","message":{"id":"msg_undated","model":"`+fable+`","usage":{"input_tokens":1}}}`+"\n")
+	from := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	res, err := Read(path, nil, from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantModels(t, res, map[string]Counts{fable: {Calls: 2, Input: 2}})
+	// The answer at 12:00:00 has no call to count from: the old call is
+	// passed over. The answer at 12:00:25 takes its 20 seconds out.
+	if res.Waited != 20*time.Second {
+		t.Fatalf("waited %v, want 20 s", res.Waited)
+	}
+	if got, want := res.Files[path].LastIDs, []string{"msg_new", "msg_undated"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("ids %v, want %v", got, want)
+	}
+	// With no limit all six are counted, and the old wait too.
+	all := read(t, path, nil)
+	wantModels(t, all, map[string]Counts{fable: {Calls: 6, Input: 6}})
+	if all.Waited != 30*time.Minute+time.Millisecond+20*time.Second {
+		t.Fatalf("with no limit: waited %v", all.Waited)
+	}
+	// Only old records: no time is read.
+	old := filepath.Join(t.TempDir(), "t.jsonl")
+	write(t, old, callAt("msg_old", "09:00:00.000"))
+	if res, _ := Read(old, nil, from); !res.LastRecord.IsZero() || len(res.Models) != 0 || !res.Files[old].CallAt.IsZero() {
+		t.Fatalf("only old records: %+v", res)
 	}
 }

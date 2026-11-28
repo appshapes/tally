@@ -139,8 +139,8 @@ func (w *world) hook(transcript string, rule func(*state.Session)) {
 	w.t.Helper()
 	if err := w.dir().Update("s-1", func(s *state.Session, isNew bool) error {
 		if isNew {
-			s.Baseline(transcript)
-		} else if _, err := s.Read(transcript); err != nil {
+			s.Baseline(transcript, w.now)
+		} else if _, err := s.Read(transcript, w.now); err != nil {
 			return err
 		}
 		rule(s)
@@ -153,6 +153,11 @@ func (w *world) hook(transcript string, rule func(*state.Session)) {
 func call(id string) string {
 	return `{"type":"assistant","timestamp":"2026-11-27T12:00:00.000Z","message":{"id":"` + id + `","model":"` + fable +
 		`","usage":{"input_tokens":1000,"output_tokens":1}}}` + "\n"
+}
+
+// stamped is a call like call's, dated so many seconds after t0.
+func stamped(id string, seconds int) string {
+	return strings.Replace(call(id), "2026-11-27T12:00:00.000Z", t0.Add(time.Duration(seconds)*time.Second).Format("2006-01-02T15:04:05.000Z"), 1)
 }
 
 func appendTo(t *testing.T, path, body string) {
@@ -310,7 +315,7 @@ func TestFileThatACommandMadeIsUnread(t *testing.T) {
 	}
 	appendTo(t, transcript, call("msg_after"))
 	w.now = t0.Add(60 * time.Second)
-	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil) })
+	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil, false, 0) })
 	s := w.session()
 	if got := s.Sums["346"].Models[fable]; got.Calls != 1 || got.Input != 500 || s.Sums["346"].Seconds != 30 {
 		t.Fatalf("346 has %+v and %d seconds, want one call, input 500, 30 seconds", got, s.Sums["346"].Seconds)
@@ -318,13 +323,14 @@ func TestFileThatACommandMadeIsUnread(t *testing.T) {
 }
 
 // `off 346` and `on 349` in the third minute of an open turn: 346 has the
-// seconds and the tokens up to the command, 349 what comes after.
+// seconds and the tokens up to the command, 349 what comes after. The
+// turn is cut at the newest record read, not at now.
 func TestOnAndOffSettleFirst(t *testing.T) {
 	w := newWorld(t)
 	transcript := filepath.Join(w.home, "t.jsonl")
 	w.hook(transcript, func(s *state.Session) { s.SetOn([]state.WorkItem{{Number: 346}}); s.Prompt(w.now) })
 
-	appendTo(t, transcript, call("msg_for_346"))
+	appendTo(t, transcript, stamped("msg_for_346", 170))
 	w.now = t0.Add(180 * time.Second)
 	if got := w.ok("off", "346"); got != "on: nothing\n" {
 		t.Fatalf("off 346 printed %q", got)
@@ -333,21 +339,21 @@ func TestOnAndOffSettleFirst(t *testing.T) {
 		t.Fatalf("on 349 printed %q", got)
 	}
 	s := w.session()
-	if got := s.Sums["346"]; got.Seconds != 180 || got.Models[fable].Input != 1000 || got.Models[fable].Calls != 1 {
+	if got := s.Sums["346"]; got.Seconds != 170 || got.Models[fable].Input != 1000 || got.Models[fable].Calls != 1 {
 		t.Fatalf("346 after the commands: %+v", got)
 	}
-	if s.Turn == nil || !s.Turn.StartedAt.Equal(w.now) {
+	if s.Turn == nil || !s.Turn.StartedAt.Equal(t0.Add(170*time.Second)) {
 		t.Fatalf("the turn: %+v", s.Turn)
 	}
 
-	appendTo(t, transcript, call("msg_for_349_a")+call("msg_for_349_b"))
+	appendTo(t, transcript, stamped("msg_for_349_a", 200)+stamped("msg_for_349_b", 230))
 	w.now = t0.Add(240 * time.Second)
-	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil) })
+	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil, false, 0) })
 	s = w.session()
-	if got := s.Sums["346"]; got.Seconds != 180 || got.Models[fable].Input != 1000 {
+	if got := s.Sums["346"]; got.Seconds != 170 || got.Models[fable].Input != 1000 {
 		t.Fatalf("346 at the end: %+v", got)
 	}
-	if got := s.Sums["349"]; got.Seconds != 60 || got.Models[fable].Input != 2000 || got.Models[fable].Calls != 2 {
+	if got := s.Sums["349"]; got.Seconds != 70 || got.Models[fable].Input != 2000 || got.Models[fable].Calls != 2 {
 		t.Fatalf("349 at the end: %+v", got)
 	}
 	// Nothing went to "no work item" between the two commands.
@@ -492,5 +498,32 @@ func TestUsageErrors(t *testing.T) {
 	}
 	if s := w.session(); s != nil {
 		t.Fatalf("a usage error made a session file: %+v", s)
+	}
+}
+
+// `tally off 346` that waited an hour at its own dialog: 346 has the
+// seconds up to the call. The set after it has what comes after the
+// answer, and the hour is on neither.
+func TestCommandThatWaitedAtItsOwnDialog(t *testing.T) {
+	w := newWorld(t)
+	transcript := filepath.Join(w.home, "t.jsonl")
+	w.hook(transcript, func(s *state.Session) { s.SetOn([]state.WorkItem{{Number: 346}}); s.Prompt(w.now) })
+	// The model asks for the command at second 10. The dialog is open for
+	// an hour. Then the command runs, before its result is written.
+	appendTo(t, transcript, stamped("msg_asks_for_the_command", 10))
+	w.now = t0.Add(3610 * time.Second)
+	w.ok("off", "346")
+	s := w.session()
+	if s.Sums["346"].Seconds != 10 || !s.Turn.StartedAt.Equal(t0.Add(10*time.Second)) {
+		t.Fatalf("after the command: 346 has %d seconds, the turn starts at %v; want 10 and second 10", s.Sums["346"].Seconds, s.Turn.StartedAt)
+	}
+	// The result, with the person's answer, then one more call, then Stop.
+	answer := `{"type":"user","timestamp":"` + t0.Add(3610*time.Second).Format("2006-01-02T15:04:05.000Z") + `","permissionDecision":{"decision":"accept","source":"user_temporary"}}` + "\n"
+	appendTo(t, transcript, answer+stamped("msg_after", 3615))
+	w.now = t0.Add(3620 * time.Second)
+	w.hook(transcript, func(s *state.Session) { s.Stop(w.now, nil, false, 0) })
+	s = w.session()
+	if s.Sums["346"].Seconds != 10 || s.Sums[state.NoWorkItem].Seconds != 10 {
+		t.Fatalf("346 has %d seconds and no work item %d; want 10 and 10", s.Sums["346"].Seconds, s.Sums[state.NoWorkItem].Seconds)
 	}
 }
