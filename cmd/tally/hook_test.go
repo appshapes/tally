@@ -54,7 +54,8 @@ const theLine = "Tally is installed in this session: it counts the time and the 
 	"When you start work on a work item, first run `tally on <number>` with the Bash tool. " +
 	"Leave it on from turn to turn while the work on it goes on. " +
 	"Run `tally off <number>` only when that work item is finished or landed, or the user moves this session to other work. " +
-	"When you go from one work item to another, run `tally on` for the new one before `tally off` for the old one."
+	"When you go from one work item to another, run `tally on` for the new one before `tally off` for the old one. " +
+	"Run each `tally` command as a Bash call of its own, never joined to another command."
 
 // tally hook SessionStart prints the one object of point 30, with each of
 // the sources startup, resume, clear and compact, and the sentence about
