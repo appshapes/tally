@@ -734,6 +734,10 @@ the six sessions every `tally` command is a call of its own. In the driver's out
 Then the first version is done: write the landing comment on work item 538 and move it to the board's list
 for finished work. Closing it is the owner's.
 
+**Built on 2026-11-27** by Frank's session (commit 4dd2915) and reviewed that day by the owner's session,
+which ran every live check of steps 3 to 4b once more on that commit. **The first version is done**, and work
+item 538 is in Done since then.
+
 **After step 4 the first version is done.** Stop there. Every later step needs the owner's word.
 
 ## 6. What to carry over from Brigade's removed build
