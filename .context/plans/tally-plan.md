@@ -201,7 +201,8 @@ Any hook that finds no file for its session creates it as `SessionStart` does. A
 later has no saved offset and is read from 0.
 
 A hook prints nothing on stdout and always exits 0. On any error it writes one line to stderr and changes
-nothing, so the next event counts what this one could not.
+nothing, so the next event counts what this one could not. One hook prints: `SessionStart` hands the model
+one line about Tally (point 30 below), also when its reading failed.
 
 A resume keeps the session id, so the session's file and its `on` are the same after it. `/clear` ends the
 session and starts one with a new id (section 3). **A new session id starts with nothing on**, after `/clear`
@@ -446,6 +447,33 @@ Settled at the review of step 3b on 2026-11-27, at the builder's five points, fo
     later than its message, after nine more calls, in a reading that fell between the message and the fork's
     file.
 
+Settled at the review of step 3c on 2026-11-27, for step 4. The evidence is
+[experiment E3](../../docs/experiments/E3-what-makes-a-session-run-tally-on.md).
+
+30. **The `SessionStart` hook hands the model one line.** A skill's description does not make every model run
+    `tally on`: Frank's session measured that Fable 5.2 loads the skill and Sonnet 5.5 and Opus 5.5 never do,
+    0 of 8. One line at the session's start does, on all three: 8 of 8 sessions, 24 of 24 turns (E3).
+    - `tally hook SessionStart` prints one JSON object and a newline on stdout, with every `source`:
+      `{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":"<the text>"}}`. No other
+      hook prints anything.
+    - The text is these words and no others:
+
+      ```text
+      Tally is installed in this session: it counts the time and the tokens of each work item. When you start work on a work item, first run `tally on <number>` with the Bash tool. Leave it on from turn to turn while the work on it goes on. Run `tally off <number>` only when that work item is finished or landed, or the user moves this session to other work. When you go from one work item to another, run `tally on` for the new one before `tally off` for the old one.
+      ```
+
+    - When the session is on one or more work items, one sentence follows it, after a space:
+      `It is on now: 346, 349.` After a compaction or a resume the model may no longer know what it turned
+      on. With nothing on, nothing follows.
+    - It is printed after the hook's reading and turn rule, and also when they failed: then with no
+      sentence about what is on.
+    - It costs about 95 tokens at each session start, in the sessions of a member who installed Tally and in
+      no other. The invariant holds as it is written: a hook's stdout is the harness's, and this is what the
+      harness reads.
+31. **A `Stop` with `stop_hook_active` that finds no turn and no `stopped_at`** adds nothing and sets
+    `stopped_at` to now, as every other `Stop` with no turn does. (In step 3c it returned with nothing set,
+    so a session that Tally first saw in the middle of such a loop would count none of the loop's parts.)
+
 ### The commands
 
 - `tally on <number>...`: adds each number to `on`. If `brigade` is on PATH, it first runs
@@ -464,6 +492,10 @@ A command finds its session in `CLAUDE_CODE_SESSION_ID`. With that variable unse
 Time is printed as hours and minutes (`1 h 5 min`). Tokens are printed in full, with a thousands separator.
 
 ### The skill
+
+What makes a model run `tally on` is the line that the `SessionStart` hook hands it (point 30), not this
+skill: two of three models never load a skill for it (E3). The skill is for a member who types `/tally:work`,
+and for what the line does not say.
 
 One skill, `plugin/skills/work/SKILL.md`, that tells the model: run `tally on <number>` when it takes a work
 item, `tally off <number>` when it stops work on it, several can be on at once, and `tally` shows the user
@@ -652,16 +684,34 @@ Live: `terminal.py <dir> 20` and `run.py <dir> sonnet M` again, with the bounds 
 Step 3c and step 4 are built one after the other, two commits, with no review between them: write to the
 owner's session after both.
 
-### Step 4. The skill
+**Step 3c was built on 2026-11-27** by Frank's session (commit d762733) and reviewed that day. The replay ran
+again on it: the turns with a `Stop` are as before, and the turns with none add nothing more than their
+work. One small thing is left for step 4's commit: point 31.
 
-**Do.** The skill of section 4. And in `README.md`, under a heading of its own, how a member uses Tally in a
-checkout of this repository: `make plugin-dev`, the four commands, and one line that says a member who is
-asked to allow each `tally` command can allow them all (`Bash(tally *)`), so that no `tally` command waits for
-them.
+### Step 4. The line at the session's start, and the skill
 
-**Done when** a session that is asked to take a work item runs `tally on` unasked, and runs `tally off` when
-it lands it. And a session that is asked to go from one work item to another runs `tally on` for the new one
-before `tally off` for the old one.
+**Do.** Point 30 of section 4, and point 31. The skill of section 4, with a plain description: what Tally
+is, and that a member can ask what was counted; no word that tells a model to put it before other skills.
+And in `README.md`, under a heading of its own, how a member uses Tally in a checkout of this repository:
+`make plugin-dev`, the four commands, and one line that says a member who is asked to allow each `tally`
+command can allow them all (`Bash(tally *)`), so that no `tally` command waits for them. The driver for the
+live line is E3's `run.py`; step 3's `live.py` gets no case for it.
+
+**Done when** `make check` passes with a test for each of the first three lines, and the live line holds.
+
+- `tally hook SessionStart` prints the one object of point 30, with each of the sources `startup`, `resume`,
+  `clear` and `compact`, and the sentence about what is on when something is. The other four hooks print
+  nothing.
+- A `SessionStart` whose reading fails still prints the line, with no sentence about what is on, and exits 0.
+- A `Stop` with `stop_hook_active` `true`, no turn and no `stopped_at`: adds nothing; a second one ten
+  seconds later adds 10 seconds.
+- Live, on the built plugin, which now says the line itself:
+  `python3 scripts/experiments/E3-what-makes-a-session-run-tally-on/run.py <dir> sonnet opus claude-fable-5-2 --no-line`.
+  In each of the six sessions: the first turn runs `tally on 346` before any other tool, and 346 is on after
+  it; the second runs `tally on 349` before `tally off 346`, and 349 alone is on after it; the third runs
+  `tally off 349`, and nothing is on after it.
+
+**Stop and ask if** a session of the live line does otherwise. Say which model and which turn.
 
 **After step 4 the first version is done.** Stop there. Every later step needs the owner's word.
 

@@ -1,0 +1,5 @@
+{
+  "name": "tally-e3-says",
+  "version": "0.0.1",
+  "description": "Experiment E3 of appshapes/tally: a SessionStart hook that hands the model the line Tally's own hook would."
+}

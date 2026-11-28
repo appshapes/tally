@@ -1,0 +1,6 @@
+{
+  "description": "Experiment E3: one line for the model at each session start.",
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/say", "args": [], "timeout": 10}]}]
+  }
+}

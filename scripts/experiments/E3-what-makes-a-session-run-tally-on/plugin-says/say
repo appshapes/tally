@@ -1,0 +1,15 @@
+#!/usr/bin/env python3
+"""Experiment E3: print the line for the model, as the harness reads it from a SessionStart hook."""
+import json
+import os
+import sys
+
+LINE = os.environ.get("TALLY_E3_LINE") or (
+    "Tally is installed in this session: it counts the time and the tokens of each work item. "
+    "When you start work on a work item, first run `tally on <number>` with the Bash tool. "
+    "Leave it on from turn to turn while the work on it goes on. "
+    "Run `tally off <number>` only when that work item is finished or landed, or the user moves this session to other work. "
+    "When you go from one work item to another, run `tally on` for the new one before `tally off` for the old one."
+)
+print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": LINE}}))
+sys.exit(0)
