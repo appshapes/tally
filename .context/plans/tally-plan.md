@@ -846,13 +846,24 @@ and 3, and the comments on the work item) and the facts of experiment E5:
            of Claude Code's (point 46).
       7. **A cold call of a command downloads and then runs.** The download: the asset's line must be in
          `checksums.txt`, or nothing is fetched; then
-         `curl -fsSL --proto =https --tlsv1.2 --max-time 120` from
+         `curl -q -fsSL --proto =https --tlsv1.2 --max-time 120` from
          `https://github.com/appshapes/tally/releases/download/v<version>/<file name>` into a new file in
          the binary's directory, made with mode 0700 inside a directory of mode 0700; its SHA-256, by
          `shasum -a 256` or `sha256sum`, must be the line's; then it is renamed into place. A file that
          does not match is removed and never run. One download at a time: a directory
          `<version>.lock` made with `mkdir` is the lock, and one older than ten minutes is taken over. A
          command that finds a newer lock waits until the binary is in its place, for 130 seconds at most.
+         - **`-q` is curl's first argument**, or curl does not obey it: with it, curl reads no config
+           file. Without it, curl reads a `.curlrc` that it finds through `CURL_HOME`, `XDG_CONFIG_HOME`
+           or `HOME`, and such a file can name more URLs and the files to write them to. Measured on 2026-11-28 by the
+           reviewing session, on curl 8.7.1 on macOS: with the flags as they were, a `.curlrc` with a
+           `url` and an `output` line wrote a second file where the config said; with `-q` first, only
+           the wanted file was written. The builder's agent review found it by reading, before the push
+           of Step 5a.
+         - **curl alone, and no `wget`** (the reviewing session's answer of 2026-11-28 to the builder's
+           question). One tool with exact flags, and line 8 when it is not there. `wget` has flags of
+           its own and a config file of its own. Not measured: that a plain Debian or Ubuntu desktop
+           has no curl. The README's "Install" section says that Tally needs curl (Step 5c).
       8. **When it cannot go on:** a hook prints nothing and exits 0, always. A command prints one line
          on stderr that begins `tally: ` and exits 1.
     - **Nothing else is sent.** The launcher makes one request for one file of this repository's
@@ -1609,14 +1620,15 @@ their own, with a `HOME` of their own and a `PATH` that holds stand-ins for `cur
   line of point 47. A `VERSION` with a space in it: the same two.
 - A warm cache: the binary is run, with the arguments, the stdin and the exit code passed through, and
   `curl` is not called.
-- A cold cache and a command: `curl` is called one time, for the URL of point 47; the file is in its
-  place with mode 0700 in a directory of mode 0700; the command's output is the binary's. A second call
-  does not call `curl`.
+- A cold cache and a command: `curl` is called one time, with `-q` as its first argument, for the URL of
+  point 47; the file is in its place with mode 0700 in a directory of mode 0700; the command's output is
+  the binary's. A second call does not call `curl`.
 - A file that does not match its checksum: exit 1, one line, nothing in the binary's place, no file left
   beside it. An asset that `checksums.txt` does not name: exit 1, one line, and `curl` is not called.
-- A cold cache and `hook SessionStart`: it exits 0 in under one second while the stand-in for `curl`
-  takes three; its stdout is the start line, the same bytes that the binary's `SessionStart` hook prints
-  for a session that is on nothing, and its stderr is empty; afterwards the binary is in its place.
+- A cold cache and `hook SessionStart`: it exits 0 while the stand-in for `curl` has not come back (the
+  test lets the stand-in go only after the hook has come back: a rule and no stopwatch, point 44); its
+  stdout is the start line, the same bytes that the binary's `SessionStart` hook prints for a session
+  that is on nothing, and its stderr is empty; afterwards the binary is in its place.
   `hook Stop` on a cold cache: exit 0, no output, and `curl` is not called.
 - A cold cache and `hook SessionStart` with a lock that is new: the start line, exit 0, and `curl` is not
   called.
@@ -1637,6 +1649,9 @@ their own, with a `HOME` of their own and a `PATH` that holds stand-ins for `cur
 **Stop and ask if** a hook that goes through the launcher takes more than 50 milliseconds longer than the
 binary alone, on a warm cache or with the pointer (measure 20 calls of each); or the launcher needs a tool
 that macOS or a plain Linux does not have.
+
+Asked and answered on 2026-11-28, before the push (point 47, line 7): curl gets `-q` as its first
+argument; and curl is the one tool the launcher needs to fetch, with no `wget` in its place.
 
 ### Step 5b. The release's build, script and workflow (work item 542)
 
@@ -1687,7 +1702,9 @@ the last line of "`make checksums-check`", which is the marketplace's. In the RE
 for a member: the two commands, and that a new session is started after them; that a member who is asked
 to allow `tally` commands can allow them all; what the launcher fetches and from where, and that the first
 session after an install or an update fetches it at its start and counts from its first prompt; that it
-runs on macOS and Linux; how to update and how to remove it; and the three limits a member meets (points
+runs on macOS and Linux and needs `curl`, which a plain Linux may not have, and that `tally version` in
+a new session prints the version when Tally runs, and one line that begins `tally: ` when it does not;
+how to update and how to remove it; and the three limits a member meets (points
 33, 34 and 46: a checkout that is not joined gives sums no id; the groups need a session; which sessions
 have a total of Claude Code's). The section "Use it from a checkout" stays, for a developer, with
 `make dev-on`. `docs/agent/repository/gates.md` gets what its bullet "A release" lacks: the command, that
