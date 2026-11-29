@@ -2332,9 +2332,26 @@ the Makefile's checksums made zeroes, `TestChecksumsCheck` fails, so the tests h
   first `tar` fails stops the dry run. The dry run with `plugin.json` on one line stops with one line
   that names `plugin.json` and the version that it holds.
 
+**Reviewed on 2026-11-29** by Frank's session `reviewer-session-usage-frank`, on commit 5932eae. Each
+"Done when" line holds, and nothing of this step is to correct. The corrections of the review of Step
+5b are complete. The review:
+
+- `make check` passes, and ci is green.
+- Two scripts that the reviewing session broke on purpose now fail a release test. A dry run whose
+  trap is for TERM alone fails `TestReleaseDryRunThatASignalEnds`. A line 5 with no `|| state=` fails
+  three tests.
+- Three dry runs in a scratch clone. A plain one gives the checksums of a plain build. One with
+  `README.md` moved out of the tree ends with 0, prints nothing on stderr, and gives the same
+  checksums. One with `plugin.json` on one line ends with the exit status 1 and one line on stderr,
+  which names the file and the version `0.0.0` that it holds. After the three, the tree is as it was, and no copy stays in the
+  temporary directory.
+- By a read: the copy is four commands with no pipe, and each one stops the dry run when it fails.
+- Not checked: the dry run where a `tar` fails, except in the builder's test of it.
+
 ### Step 5c. The marketplace, the page and the record (work item 542)
 
-Not before Step 5b.1 and Step 5b.2 are reviewed.
+Not before Step 5b.1 and Step 5b.2 are reviewed: both are, since 2026-11-29. It starts at Frank's own
+word.
 
 **Do.** Of point 47: "The marketplace file", line 6 of "The release's steps" with `make release-pin`, and
 the last line of "`make checksums-check`", which is the marketplace's. Take out the refusal that Step 5b
