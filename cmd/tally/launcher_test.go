@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -236,6 +237,23 @@ func (l *launcher) start(script, stdin string, args ...string) func() launched {
 	}()
 	l.ended = ended
 	l.pid = cmd.Process.Pid
+	// At the test's end, what is left of this launcher is stopped: its
+	// process group, and only while a process of it is left. This is set
+	// here, before a wait: a test that fails in the wait leaves no process.
+	group := cmd.Process.Pid
+	l.t.Cleanup(func() {
+		select {
+		case <-ended:
+			return
+		default:
+		}
+		_ = syscall.Kill(-group, syscall.SIGKILL)
+		select {
+		case <-ended:
+		case <-time.After(time.Minute):
+			l.t.Errorf("a process of the launcher %v is left after the test", args)
+		}
+	})
 	return func() launched {
 		l.t.Helper()
 		defer cancel()
@@ -276,20 +294,6 @@ func (l *launcher) untilEnded(what string) {
 	case <-time.After(time.Minute):
 		l.t.Fatalf("it did not come: %s", what)
 	}
-}
-
-// stopAtTheEnd stops, at the test's end, what is left of the launcher that
-// was started last: its process group, and only while a process of it is
-// left.
-func (l *launcher) stopAtTheEnd() {
-	group, ended := l.pid, l.ended
-	l.t.Cleanup(func() {
-		select {
-		case <-ended:
-		default:
-			_ = syscall.Kill(-group, syscall.SIGKILL)
-		}
-	})
 }
 
 // hold makes the stand-in for curl wait until the test lets it go. At the
@@ -797,8 +801,32 @@ func TestLauncherLock(t *testing.T) {
 	}
 }
 
+// sent is a signal that a test sends, with its name for a shell's `kill`.
+type sent struct {
+	name string
+	sig  syscall.Signal
+}
+
+// theSignals gives those of HUP, INT and TERM that a test can send. It
+// leaves out a signal that the test's own process ignores: a process that
+// is started that way hands that on, and no shell can then trap the signal.
+func theSignals(t *testing.T, names ...string) []sent {
+	t.Helper()
+	all := map[string]syscall.Signal{"HUP": syscall.SIGHUP, "INT": syscall.SIGINT, "TERM": syscall.SIGTERM}
+	var out []sent
+	for _, name := range names {
+		if signal.Ignored(all[name]) {
+			t.Logf("this test's process ignores %s: the test does not send it", name)
+			continue
+		}
+		out = append(out, sent{name, all[name]})
+	}
+	return out
+}
+
 // A command that a signal ends in its download leaves nothing: not its new
-// file, and not the lock. That holds in each shell of this machine.
+// file, and not the lock. That holds for each of HUP, INT and TERM, in each
+// shell of this machine.
 //
 // A signal to a process group does not come to each of its processes at one
 // moment. Under load, a shell can see curl end, and come to its own end,
@@ -807,27 +835,32 @@ func TestLauncherLock(t *testing.T) {
 // first, while curl still runs, and then to the group.
 func TestSignalInADownloadLeavesNothing(t *testing.T) {
 	for _, shell := range shells() {
-		l := newLauncher(t, "1.2.3")
-		l.shell = shell
-		l.hold()
-		done := l.start(l.script, "", "report")
-		until(t, "the call to curl", func() bool { return len(l.curlCalls()) == 1 })
-		if entries, _ := os.ReadDir(filepath.Dir(l.place("1.2.3"))); len(entries) != 1 || !exists(l.lock("1.2.3")) {
-			t.Fatalf("%s, in the download: beside the binary's place %v, the lock %v", shell, entries, exists(l.lock("1.2.3")))
-		}
-		// The signal goes to the launcher and to what it started, as Ctrl-C
-		// does: to the launcher's shell first.
-		if err := syscall.Kill(l.pid, syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
-		if err := syscall.Kill(-l.pid, syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
-		if got := done(); got.code == 0 || got.stdout != "" {
-			t.Fatalf("%s, after the signal: %+v", shell, got)
-		}
-		if entries, _ := os.ReadDir(filepath.Dir(l.place("1.2.3"))); len(entries) != 0 || exists(l.lock("1.2.3")) {
-			t.Fatalf("%s, after the signal: beside the binary's place %v, the lock %v", shell, entries, exists(l.lock("1.2.3")))
+		for _, s := range theSignals(t, "HUP", "INT", "TERM") {
+			what := shell + ", " + s.name
+			l := newLauncher(t, "1.2.3")
+			l.shell = shell
+			l.hold()
+			done := l.start(l.script, "", "report")
+			until(t, "the call to curl", func() bool { return len(l.curlCalls()) == 1 })
+			if entries, _ := os.ReadDir(filepath.Dir(l.place("1.2.3"))); len(entries) != 1 || !exists(l.lock("1.2.3")) {
+				t.Fatalf("%s, in the download: beside the binary's place %v, the lock %v", what, entries, exists(l.lock("1.2.3")))
+			}
+			// The signal goes to the launcher's shell first, and then to the
+			// group: to the launcher and to what it started. Ctrl-C sends INT
+			// to the group alone, and the lines above say why the test does
+			// more.
+			if err := syscall.Kill(l.pid, s.sig); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Kill(-l.pid, s.sig); err != nil {
+				t.Fatal(err)
+			}
+			if got := done(); got.code == 0 || got.stdout != "" {
+				t.Fatalf("%s, after the signal: %+v", what, got)
+			}
+			if entries, _ := os.ReadDir(filepath.Dir(l.place("1.2.3"))); len(entries) != 0 || exists(l.lock("1.2.3")) {
+				t.Fatalf("%s, after the signal: beside the binary's place %v, the lock %v", what, entries, exists(l.lock("1.2.3")))
+			}
 		}
 	}
 }
@@ -864,9 +897,11 @@ func TestLauncherInEachShell(t *testing.T) {
 	}
 }
 
-// A TERM to the background download of a cold `hook SessionStart` leaves no
-// new file and no lock, in each shell of this machine. With dash, a
-// download with no trap for the signal would leave both.
+// A HUP or a TERM to the background download of a cold `hook SessionStart`
+// leaves no new file and no lock, in each shell of this machine. With dash,
+// a download with no trap for the signal would leave both. The test does
+// not send INT: a shell makes a background command ignore it, so the
+// download's trap for INT never runs.
 //
 // The stand-in for curl here writes its call down and then is `sleep`, by
 // `exec`: as the real curl, it is no shell, and the signal ends it. A
@@ -878,39 +913,40 @@ func TestLauncherInEachShell(t *testing.T) {
 // says why.
 func TestSignalInABackgroundDownloadLeavesNothing(t *testing.T) {
 	for _, shell := range shells() {
-		l := newLauncher(t, "1.2.3")
-		l.shell = shell
-		l.write(filepath.Join(l.tools, "curl"), "#!/bin/sh\nprintf '%s\\n' \"$PPID\" > \"$HOME/curl-parent\"\nprintf '%s\\n' \"$*\" >> \"$HOME/curl-calls\"\nexec sleep 3600\n", 0o755)
-		got := l.run("{}", "hook", "SessionStart")
-		l.stopAtTheEnd()
-		if got.code != 0 || got.stderr != "" {
-			t.Fatalf("%s, hook SessionStart on a cold cache: %+v", shell, got)
-		}
-		// The hook is back. Its download runs in the hook's process group.
-		until(t, "the call to curl", func() bool { return len(l.curlCalls()) == 1 })
-		if len(l.newFiles("1.2.3")) != 1 || !exists(l.lock("1.2.3")) {
-			t.Fatalf("%s, in the download: the new files %v, the lock %v", shell, l.newFiles("1.2.3"), exists(l.lock("1.2.3")))
-		}
-		parent, err := os.ReadFile(filepath.Join(l.home, "curl-parent"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		download, err := strconv.Atoi(strings.TrimSpace(string(parent)))
-		if err != nil || download <= 1 || download == l.pid {
-			t.Fatalf("%s: the download's shell is process %q (%v), and the hook was process %d", shell, parent, err, l.pid)
-		}
-		if err := syscall.Kill(download, syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
-		if err := syscall.Kill(-l.pid, syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
-		// The download ends by itself: the test waits for the last of its
-		// processes, and then looks at what it left.
-		l.untilEnded(shell + ": the end of the download after the signal")
-		if len(l.newFiles("1.2.3")) != 0 || exists(l.lock("1.2.3")) || exists(l.place("1.2.3")) {
-			t.Fatalf("%s, after the signal: the new files %v, the lock %v, the binary %v",
-				shell, l.newFiles("1.2.3"), exists(l.lock("1.2.3")), exists(l.place("1.2.3")))
+		for _, s := range theSignals(t, "HUP", "TERM") {
+			what := shell + ", " + s.name
+			l := newLauncher(t, "1.2.3")
+			l.shell = shell
+			l.write(filepath.Join(l.tools, "curl"), "#!/bin/sh\nprintf '%s\\n' \"$PPID\" > \"$HOME/curl-parent\"\nprintf '%s\\n' \"$*\" >> \"$HOME/curl-calls\"\nexec sleep 3600\n", 0o755)
+			if got := l.run("{}", "hook", "SessionStart"); got.code != 0 || got.stderr != "" {
+				t.Fatalf("%s, hook SessionStart on a cold cache: %+v", what, got)
+			}
+			// The hook is back. Its download runs in the hook's process group.
+			until(t, "the call to curl", func() bool { return len(l.curlCalls()) == 1 })
+			if len(l.newFiles("1.2.3")) != 1 || !exists(l.lock("1.2.3")) {
+				t.Fatalf("%s, in the download: the new files %v, the lock %v", what, l.newFiles("1.2.3"), exists(l.lock("1.2.3")))
+			}
+			parent, err := os.ReadFile(filepath.Join(l.home, "curl-parent"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			download, err := strconv.Atoi(strings.TrimSpace(string(parent)))
+			if err != nil || download <= 1 || download == l.pid {
+				t.Fatalf("%s: the download's shell is process %q (%v), and the hook was process %d", what, parent, err, l.pid)
+			}
+			if err := syscall.Kill(download, s.sig); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Kill(-l.pid, s.sig); err != nil {
+				t.Fatal(err)
+			}
+			// The download ends by itself: the test waits for the last of its
+			// processes, and then looks at what it left.
+			l.untilEnded(what + ": the end of the download after the signal")
+			if len(l.newFiles("1.2.3")) != 0 || exists(l.lock("1.2.3")) || exists(l.place("1.2.3")) {
+				t.Fatalf("%s, after the signal: the new files %v, the lock %v, the binary %v",
+					what, l.newFiles("1.2.3"), exists(l.lock("1.2.3")), exists(l.place("1.2.3")))
+			}
 		}
 	}
 }
@@ -930,13 +966,13 @@ func (l *launcher) newFiles(version string) []string {
 }
 
 // rmThatSignals puts a stand-in for `rm` on the launcher's PATH. When its
-// last argument names the new file of a download, it sends TERM to the
-// shell that called it, and then removes the file as the real rm does, by
-// its absolute path. So the shell gets the signal in the middle of `tidy`,
-// with no load and no clock. The call of `fetch` that removes what a
-// killed download left names no file here, and ends in `*`: the stand-in
+// last argument names the new file of a download, it sends the signal to
+// the shell that called it, and then removes the file as the real rm does,
+// by its absolute path. So the shell gets the signal in the middle of
+// `tidy`, with no load and no clock. The call of `fetch` that removes what
+// a killed download left names no file here, and ends in `*`: the stand-in
 // sends nothing for it.
-func (l *launcher) rmThatSignals() {
+func (l *launcher) rmThatSignals(name string) {
 	l.t.Helper()
 	real, err := exec.LookPath("rm")
 	if err != nil {
@@ -951,7 +987,7 @@ case $last in
   *'*') ;;
   */.tally.*)
     printf 'the new file\n' >> "$HOME/rm-calls"
-    kill -TERM "$PPID" ;;
+    kill -`+name+` "$PPID" ;;
 esac
 exec "`+real+`" "$@"
 `, 0o755)
@@ -959,10 +995,10 @@ exec "`+real+`" "$@"
 
 // rmdirThatSignals puts a stand-in for `rmdir` on the launcher's PATH. On
 // the call that names the lock, it writes one line, removes the lock as
-// the real rmdir does, and then sends TERM to the shell that called it. So
-// the shell gets the signal after the lock is gone and before `tidy`
+// the real rmdir does, and then sends the signal to the shell that called
+// it. So the shell gets the signal after the lock is gone and before `tidy`
 // knows it.
-func (l *launcher) rmdirThatSignals() {
+func (l *launcher) rmdirThatSignals(name string) {
 	l.t.Helper()
 	real, err := exec.LookPath("rmdir")
 	if err != nil {
@@ -977,7 +1013,7 @@ case $last in
   *.lock)
     printf 'the lock\n' >> "$HOME/rmdir-calls"
     "`+real+`" "$@"
-    kill -TERM "$PPID"
+    kill -`+name+` "$PPID"
     exit 0 ;;
 esac
 exec "`+real+`" "$@"
@@ -993,9 +1029,7 @@ func (l *launcher) failedDownloadThatTidies(shell string) {
 	l.t.Helper()
 	l.shell = shell
 	l.write(filepath.Join(l.home, "curl-fail"), "", 0o600)
-	got := l.run("{}", "hook", "SessionStart")
-	l.stopAtTheEnd()
-	if got.code != 0 || got.stderr != "" {
+	if got := l.run("{}", "hook", "SessionStart"); got.code != 0 || got.stderr != "" {
 		l.t.Fatalf("%s, hook SessionStart on a cold cache: %+v", shell, got)
 	}
 	l.untilEnded(shell + ": the end of the download's shell")
@@ -1004,8 +1038,8 @@ func (l *launcher) failedDownloadThatTidies(shell string) {
 // A signal in the middle of `tidy` does not end the shell before the lock
 // is given back, and does not start `tidy` again. The download of a cold
 // `hook SessionStart` fails, its shell ends and tidies, and a stand-in
-// sends TERM to that shell from inside `tidy`, in each shell of this
-// machine.
+// sends HUP or TERM to that shell from inside `tidy`, in each shell of this
+// machine. INT is not sent: a background download ignores it.
 //
 // From `rm`, the signal comes before the lock is removed. Without the first
 // line of `tidy`, a signal's trap that is `exit 1` ends the shell there,
@@ -1015,32 +1049,41 @@ func (l *launcher) failedDownloadThatTidies(shell string) {
 // `tidy` knows it. Without the first line of `tidy`, a signal's trap that
 // calls `tidy` removes the lock a second time, and that lock can be
 // another process's. One call is right.
+//
+// This is the test that holds the fault of the plan's Step 5a.1, line 5.
+// TestSignalInADownloadLeavesNothing and
+// TestSignalInABackgroundDownloadLeavesNothing send the signal to the shell
+// first, so they no longer show that fault by themselves. This test shows
+// it in the background download's shell only. That is sufficient: a
+// command and the download run the same `tidy`.
 func TestSignalInTheMiddleOfTidy(t *testing.T) {
 	for _, shell := range shells() {
-		t.Run(filepath.Base(shell)+"/rm", func(t *testing.T) {
-			l := newLauncher(t, "1.2.3")
-			l.rmThatSignals()
-			l.failedDownloadThatTidies(shell)
-			if calls, _ := os.ReadFile(filepath.Join(l.home, "rm-calls")); string(calls) != "the new file\n" {
-				t.Errorf("the stand-in for rm sent the signal %q, and one time is right", calls)
-			}
-			if len(l.newFiles("1.2.3")) != 0 || exists(l.lock("1.2.3")) || exists(l.place("1.2.3")) || len(l.curlCalls()) != 1 {
-				t.Errorf("after a signal at rm: the new files %v, the lock %v, the binary %v, the calls to curl %q",
-					l.newFiles("1.2.3"), exists(l.lock("1.2.3")), exists(l.place("1.2.3")), l.curlCalls())
-			}
-		})
-		t.Run(filepath.Base(shell)+"/rmdir", func(t *testing.T) {
-			l := newLauncher(t, "1.2.3")
-			l.rmdirThatSignals()
-			l.failedDownloadThatTidies(shell)
-			if calls, _ := os.ReadFile(filepath.Join(l.home, "rmdir-calls")); string(calls) != "the lock\n" {
-				t.Errorf("the calls of rmdir on the lock: %q, and one is right", calls)
-			}
-			if len(l.newFiles("1.2.3")) != 0 || exists(l.lock("1.2.3")) || exists(l.place("1.2.3")) || len(l.curlCalls()) != 1 {
-				t.Errorf("after a signal at rmdir: the new files %v, the lock %v, the binary %v, the calls to curl %q",
-					l.newFiles("1.2.3"), exists(l.lock("1.2.3")), exists(l.place("1.2.3")), l.curlCalls())
-			}
-		})
+		for _, s := range theSignals(t, "HUP", "TERM") {
+			t.Run(filepath.Base(shell)+"/"+s.name+"/rm", func(t *testing.T) {
+				l := newLauncher(t, "1.2.3")
+				l.rmThatSignals(s.name)
+				l.failedDownloadThatTidies(shell)
+				if calls, _ := os.ReadFile(filepath.Join(l.home, "rm-calls")); string(calls) != "the new file\n" {
+					t.Errorf("the stand-in for rm sent the signal %q, and one time is right", calls)
+				}
+				if len(l.newFiles("1.2.3")) != 0 || exists(l.lock("1.2.3")) || exists(l.place("1.2.3")) || len(l.curlCalls()) != 1 {
+					t.Errorf("after a signal at rm: the new files %v, the lock %v, the binary %v, the calls to curl %q",
+						l.newFiles("1.2.3"), exists(l.lock("1.2.3")), exists(l.place("1.2.3")), l.curlCalls())
+				}
+			})
+			t.Run(filepath.Base(shell)+"/"+s.name+"/rmdir", func(t *testing.T) {
+				l := newLauncher(t, "1.2.3")
+				l.rmdirThatSignals(s.name)
+				l.failedDownloadThatTidies(shell)
+				if calls, _ := os.ReadFile(filepath.Join(l.home, "rmdir-calls")); string(calls) != "the lock\n" {
+					t.Errorf("the calls of rmdir on the lock: %q, and one is right", calls)
+				}
+				if len(l.newFiles("1.2.3")) != 0 || exists(l.lock("1.2.3")) || exists(l.place("1.2.3")) || len(l.curlCalls()) != 1 {
+					t.Errorf("after a signal at rmdir: the new files %v, the lock %v, the binary %v, the calls to curl %q",
+						l.newFiles("1.2.3"), exists(l.lock("1.2.3")), exists(l.place("1.2.3")), l.curlCalls())
+				}
+			})
+		}
 	}
 }
 
@@ -1085,41 +1128,43 @@ func TestBinaryAfterADownloadGetsTheSignals(t *testing.T) {
 // the other download ends with no binary in its place, the command fetches
 // by itself, with one call to curl, and runs the binary. A stand-in for
 // `sleep` writes each call down, so the test knows with no clock that the
-// command waits.
+// command waits. That holds in each shell of this machine.
 func TestWaitingCommandFetchesWhenTheLockGoes(t *testing.T) {
-	l := newLauncher(t, "1.2.3")
 	real, err := exec.LookPath("sleep")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(l.tools, "sleep")); err != nil {
-		t.Fatal(err)
-	}
-	l.write(filepath.Join(l.tools, "sleep"), "#!/bin/sh\nprintf 'sleep %s\\n' \"$*\" >> \"$HOME/sleep-calls\"\nexec \""+real+"\" \"$@\"\n", 0o755)
-	if err := os.MkdirAll(l.lock("1.2.3"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	done := l.start(l.script, "in", "report")
-	l.stopAtTheEnd()
-	// The command finds the lock and waits: it calls `sleep`, and not curl.
-	until(t, "the command's first wait at the lock", func() bool {
-		return exists(filepath.Join(l.home, "sleep-calls")) || l.curlCalls() != nil
-	})
-	if calls := l.curlCalls(); calls != nil {
-		t.Fatalf("with a lock that is new, the command fetched: %q", calls)
-	}
-	// The other download ends, and leaves no binary.
-	if err := os.Remove(l.lock("1.2.3")); err != nil {
-		t.Fatal(err)
-	}
-	if got := done(); got.code != 7 || got.stdout != "the binary ran: [report]\nin" || got.stderr != "" {
-		t.Fatalf("the command that waited: %+v", got)
-	}
-	if calls := l.curlCalls(); len(calls) != 1 || exists(l.lock("1.2.3")) {
-		t.Fatalf("the calls to curl: %q, the lock %v", calls, exists(l.lock("1.2.3")))
-	}
-	if calls, _ := os.ReadFile(filepath.Join(l.home, "sleep-calls")); strings.ReplaceAll(string(calls), "sleep 1\n", "") != "" {
-		t.Fatalf("the command's waits: %q", calls)
+	for _, shell := range shells() {
+		l := newLauncher(t, "1.2.3")
+		l.shell = shell
+		if err := os.Remove(filepath.Join(l.tools, "sleep")); err != nil {
+			t.Fatal(err)
+		}
+		l.write(filepath.Join(l.tools, "sleep"), "#!/bin/sh\nprintf 'sleep %s\\n' \"$*\" >> \"$HOME/sleep-calls\"\nexec \""+real+"\" \"$@\"\n", 0o755)
+		if err := os.MkdirAll(l.lock("1.2.3"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		done := l.start(l.script, "in", "report")
+		// The command finds the lock and waits: it calls `sleep`, and not curl.
+		until(t, shell+": the command's first wait at the lock", func() bool {
+			return exists(filepath.Join(l.home, "sleep-calls")) || l.curlCalls() != nil
+		})
+		if calls := l.curlCalls(); calls != nil {
+			t.Fatalf("%s, with a lock that is new, the command fetched: %q", shell, calls)
+		}
+		// The other download ends, and leaves no binary.
+		if err := os.Remove(l.lock("1.2.3")); err != nil {
+			t.Fatal(err)
+		}
+		if got := done(); got.code != 7 || got.stdout != "the binary ran: [report]\nin" || got.stderr != "" {
+			t.Fatalf("%s, the command that waited: %+v", shell, got)
+		}
+		if calls := l.curlCalls(); len(calls) != 1 || exists(l.lock("1.2.3")) {
+			t.Fatalf("%s, the calls to curl: %q, the lock %v", shell, calls, exists(l.lock("1.2.3")))
+		}
+		if calls, _ := os.ReadFile(filepath.Join(l.home, "sleep-calls")); strings.ReplaceAll(string(calls), "sleep 1\n", "") != "" {
+			t.Fatalf("%s, the command's waits: %q", shell, calls)
+		}
 	}
 }
 
@@ -1154,30 +1199,40 @@ exec "`+real+`" "$@"
 }
 
 // The binary that comes into its place in the moment after a call's first
-// look. A cold `hook SessionStart` that then cannot take the lock runs the
-// binary. A command that then takes the lock looks again, and runs the
-// binary. Neither calls curl.
+// look, in each shell of this machine. A cold `hook SessionStart` that then
+// cannot take the lock runs the binary: it looks for the binary before it
+// looks for the lock of a download that runs, and the lock stays. A command
+// that then takes the lock looks again, and runs the binary. Neither calls
+// curl.
 func TestBinaryThatComesInTheMoment(t *testing.T) {
-	// The other download puts the binary into its place, and still holds
-	// the lock: this call's mkdir fails.
-	hook := newLauncher(t, "1.2.3")
-	hook.mkdirThatBringsTheBinary("exit 1")
-	if got := hook.run("{}", "hook", "SessionStart"); got.code != 7 || got.stdout != "the binary ran: [hook] [SessionStart]\n{}" || got.stderr != "" {
-		t.Fatalf("a hook, with a binary that came in the moment: %+v", got)
-	}
-	if calls, _ := os.ReadFile(filepath.Join(hook.home, "mkdir-calls")); string(calls) != "the lock\n" || hook.curlCalls() != nil {
-		t.Fatalf("the hook: the stand-in for mkdir acted %q, the calls to curl %q", calls, hook.curlCalls())
-	}
+	for _, shell := range shells() {
+		// The other download puts the binary into its place, and still holds
+		// the lock: the stand-in makes the lock, as that download did, and
+		// this call's mkdir then fails.
+		hook := newLauncher(t, "1.2.3")
+		hook.shell = shell
+		hook.mkdirThatBringsTheBinary(`"REAL" "$@"; exit 1`)
+		if got := hook.run("{}", "hook", "SessionStart"); got.code != 7 || got.stdout != "the binary ran: [hook] [SessionStart]\n{}" || got.stderr != "" {
+			t.Fatalf("%s, a hook, with a binary that came in the moment: %+v", shell, got)
+		}
+		if calls, _ := os.ReadFile(filepath.Join(hook.home, "mkdir-calls")); string(calls) != "the lock\n" || hook.curlCalls() != nil {
+			t.Fatalf("%s, the hook: the stand-in for mkdir acted %q, the calls to curl %q", shell, calls, hook.curlCalls())
+		}
+		if !exists(hook.lock("1.2.3")) {
+			t.Fatalf("%s, the hook: the lock of the other download is gone", shell)
+		}
 
-	// The other download puts the binary into its place and gives the
-	// lock back: this call's mkdir makes the lock.
-	command := newLauncher(t, "1.2.3")
-	command.mkdirThatBringsTheBinary(`exec "REAL" "$@"`)
-	if got := command.run("in", "report"); got.code != 7 || got.stdout != "the binary ran: [report]\nin" || got.stderr != "" {
-		t.Fatalf("a command, with a binary that came in the moment: %+v", got)
-	}
-	if calls, _ := os.ReadFile(filepath.Join(command.home, "mkdir-calls")); string(calls) != "the lock\n" || command.curlCalls() != nil || exists(command.lock("1.2.3")) {
-		t.Fatalf("the command: the stand-in for mkdir acted %q, the calls to curl %q, the lock %v", calls, command.curlCalls(), exists(command.lock("1.2.3")))
+		// The other download puts the binary into its place and gives the
+		// lock back: this call's mkdir makes the lock.
+		command := newLauncher(t, "1.2.3")
+		command.shell = shell
+		command.mkdirThatBringsTheBinary(`exec "REAL" "$@"`)
+		if got := command.run("in", "report"); got.code != 7 || got.stdout != "the binary ran: [report]\nin" || got.stderr != "" {
+			t.Fatalf("%s, a command, with a binary that came in the moment: %+v", shell, got)
+		}
+		if calls, _ := os.ReadFile(filepath.Join(command.home, "mkdir-calls")); string(calls) != "the lock\n" || command.curlCalls() != nil || exists(command.lock("1.2.3")) {
+			t.Fatalf("%s, the command: the stand-in for mkdir acted %q, the calls to curl %q, the lock %v", shell, calls, command.curlCalls(), exists(command.lock("1.2.3")))
+		}
 	}
 }
 
