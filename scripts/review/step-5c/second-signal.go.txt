@@ -1,0 +1,40 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// To run it: copy this file into a copy of the tree, as cmd/tally/review_second_signal_test.go, and run
+// go test -run TestReviewSecondSignalInTheTrap ./cmd/tally there.
+//
+// Review of Step 5c.1: a second signal that comes in the middle of the
+// trap's work, when the trap puts the three files back. The stand-in for
+// git sends INT to the script's shell before each `git checkout HEAD`.
+func TestReviewSecondSignalInTheTrap(t *testing.T) {
+	for _, shell := range shells() {
+		for _, sig := range theSignals(t, "TERM", "INT") {
+			t.Run(filepath.Base(shell)+"/"+sig.name, func(t *testing.T) {
+				s := newScratch(t)
+				s.withSection("0.0.1")
+				before := s.state()
+				s.write(filepath.Join(s.tools, "git"), "#!/bin/sh\nif [ \"$1\" = checkout ] && [ \"$2\" = HEAD ]; then\n  kill -INT \"$PPID\"\n  kill -HUP \"$PPID\"\n  echo sent >> \"$GH_ANSWERS/second-signal-sent\"\nfi\nexec \"$REAL_GIT\" \"$@\"\n", 0o755)
+				s.write(filepath.Join(s.gh, "hold-cross"), "", 0o600)
+				got := s.signalled(shell, sig, "cross-called")
+				sent, err := os.ReadFile(filepath.Join(s.gh, "second-signal-sent"))
+				if err != nil || strings.Count(string(sent), "\n") != 1 {
+					t.Fatalf("the stand-in sent no second signal, or more than one time: %q %v", sent, err)
+				}
+				if own := ownLines(got.stderr); got.code != 1 || own != "release: STOPPED: a signal ended the release, before the release commit, and no tag is made. The version files and the checksums are as the commit has them. Mend what failed, and run the same command again\n" {
+					t.Fatalf("a second signal in the trap: %+v", got)
+				}
+				s.write(filepath.Join(s.tools, "git"), standInGit, 0o755)
+				if after := s.state(); after != before || s.git("diff", "--cached", "--name-only") != "" {
+					t.Fatalf("a second signal in the trap changed the repository:\n%s\n----\n%s", before, after)
+				}
+			})
+		}
+	}
+}

@@ -925,9 +925,14 @@ and 3, and the comments on the work item) and the facts of experiment E5:
            runs, for two minutes at most.
          - **A member with no `curl`** is told nothing by a hook: no start line comes, so the model
            never runs `tally on`. Only a `tally` command prints the line (Step 5c's README).
-    - **Nothing else is sent.** The launcher makes one request for one file of this repository's
+    - **Nothing else is sent.** The launcher makes one download of one file of this repository's
       release, for each version, and one more only after a fetch that did not put the binary in its
-      place. It sends no fact of the member or of a session.
+      place. In a download, `curl` follows GitHub's answer to a second address. The download's address
+      names the release's version, the machine's system and its processor type; `curl` sends its own
+      name and version; and GitHub sees the machine's network address, as for each download. Nothing
+      of a session goes out, no count, and no name of a member or of a work item (corrected at the
+      review of Step 5c.1, 2026-11-29; the text before said "one request" and "It sends no fact of
+      the member or of a session", which Step 5c.1's line 1 took out of the pages).
     - **The release's steps**, in `scripts/release.sh`, run as `make release version=<v> work_item=<n>`:
       1. It refuses, with one line, and changes nothing: a version that is no `<n>.<n>.<n>`, or that is
          `0.0.0`; a tree that is not clean, untracked files too; a branch other than `master`; a
@@ -958,6 +963,13 @@ and 3, and the comments on the work item) and the facts of experiment E5:
         moved: members stay where they were. The tag stays, because the ruleset lets a release tag be
         neither changed nor deleted. The next try is the next version.
       - *The release is published and the marketplace is not moved.* `make release-pin`.
+      - *A signal ended it* (Step 5c.1, 2026-11-29). From line 2 on, the stop's line says where the
+        release stood. Before the release commit, the three files are put back. At the push of the
+        tag, the script asks origin: with no tag there, the tag is taken away here; with the tag
+        there, the way on is `make release-pin`. One limit: a push that a signal ended can come to its
+        end on origin after the script asked. The line then says that origin has no tag, and the same
+        command then refuses a tag that is there. `release.yml` runs for that tag, and
+        `make release-pin` is the way on.
     - **The release workflow**, `.github/workflows/release.yml`, on a tag `v*`: the tag's commit is on
       `master`, and `ci.yml` is green on it; `plugin/bin/VERSION` and `plugin.json` hold the tag's
       version; `make cross` gives the checksums that are committed, byte for byte; then it publishes
@@ -2528,7 +2540,141 @@ get no test: the look for `gh`, and a tag of origin that is no annotated tag.
 **Stop and ask if** a line needs a secret, a token or a permission that the workflow's own token does
 not have, or a change of a ruleset.
 
-When Step 5c.1 is reviewed, the build of work item 542 is done: write the landing comment and move it to
+**Reviewed on 2026-11-29** by Frank's session `reviewer-session-usage-frank`, on commits e09e45c and
+ff7964d. Each "Done when" line holds. Six things are to correct before a release: Step 5c.2, below. None
+lets a wrong binary out. Two print a false line about where members are. The review:
+
+- `make check` passes in the review's clone, and ci is green on both commits (runs 46318092845 and
+  46318757994). Origin has `master` alone, no tag and no release.
+- By a read: the README, `CHANGELOG.md`, the launcher's first comment and the first comment of
+  `scripts/checksums-check.sh` have the corrections of line 1. ADR 0007 has one `Corrected:` entry, and
+  the diff of the file takes no line away. Point 47's own bullet "Nothing else is sent" still had the
+  old sentences: this review corrects it there.
+- The reviewing session broke 28 rules of the five scripts, one at a time on a copy of the tree
+  (`scripts/review/step-5c/break-rules.py`). A test fails for 24 of them, and the four of line 5 are
+  among the 24. Of the four that pass every test, two are in Step 5c.2's line 5, and two are in its
+  "Recorded".
+- A control of the review's own (`scripts/review/step-5c/second-signal.go.txt`): a second signal in the
+  middle of the trap's work, in each shell. The three files go back, with the one line. Without the
+  trap's first line, the control fails in each of its four cases.
+- `release-pin` by itself, in a clone that does not have the tag, against a bare origin on the disk
+  (`scripts/review/step-5c/pin-with-no-tag.sh`): the pull of `make push` brings the tag,
+  `scripts/checksums-check.sh` passes, and the marketplace's commit comes to origin. So call b of the
+  builder's message holds for a clone that takes tags.
+- The reviewing session accepts the seven calls of the builder's message of that day, a to g. Call a is
+  right: a tag that a person made cannot move the version that the marketplace is held to. Call c is
+  right, and Step 5c.2's line 3 is what it left open.
+- Two of Frank's other sessions read the step. The Codex CLI session `frank-brigade-codex-reviewer`
+  gave five findings as faults and two as no fault. `frank-brigade-agy-neon` gave six as faults and
+  three as no fault. The reviewing session ran four of them again, and read each other one in the
+  scripts. Lines 1 to 4 of Step 5c.2, and the first part of line 5, come from the two. The rest is the
+  review's own. The other findings are in "Recorded" there.
+- The reviewing session did not run the rehearsal of an install. It read the driver and rows T-67 and
+  T-70. Neon ran the driver against an origin on the disk, with a stand-in for `claude`: a command that
+  fails, and each of HUP, INT and TERM after the push, in each shell. The branch was gone in each of
+  the seven runs.
+- Not checked: an install over `https` from a public repository; an install with a binary to fetch; the
+  job `publish`; `make release` and `make release-pin` with the real `make push` against GitHub.
+
+### Step 5c.2. The corrections of the review of Step 5c.1 (work item 542)
+
+Three scripts and their tests. No release is cut, and no tag is pushed.
+
+**Do.**
+
+1. **A version with a zero before a number.** `scripts/release-version.sh` takes `0.0.01`, `00.1.0` and
+   `0.0.00`. In the review's scratch repository, after the release 0.0.1, the release `0.0.01` ran to
+   its end: a second tag for the same numbers, and the marketplace moved to it. `0.0.00` passes the
+   refusal of `0.0.0`. Refuse a number of more than one digit that starts with a zero. The workflow runs
+   the same script, so it refuses such a tag also.
+2. **`release-pin` says that members get the release, and nothing is changed.** `stopped` takes a clean
+   tree for a commit that is made. When the file cannot be written, the tree is clean and the commit is
+   origin's. The line then says "the marketplace is at 0.0.1, and members get the release" (Neon's run,
+   and the review's: a `.claude-plugin` that cannot be written). Hold the commit against the one that
+   the script started from. When the two are the same and the tree is clean, the line says that nothing
+   is changed and that the marketplace is not moved.
+3. **The release's line after `release-pin` contradicts it.** For each failure of `release-pin`,
+   `scripts/release.sh` says "the marketplace is not moved: members stay on the release before". When
+   `release-pin` said that the marketplace is at the release, the two lines contradict, and the last one
+   is wrong. `TestReleasePinWhosePushFailsAfterOriginTookIt` prints both, and holds the first alone
+   (Codex's run, and the review's). The signal's line for the release's last line has a fault of the
+   same kind: it says "Run make release-pin" when the commit is made and not pushed, and `release-pin`
+   then refuses (Neon's run). Make the two lines of the release say only what is sure: the release is
+   published, and the line of `release-pin` before says where the marketplace is and what comes next.
+   A signal before `release-pin` sets its trap prints no line of `release-pin`, and `release-pin` then
+   changed nothing: the release's line says that also.
+4. **`back` of `release-pin` removes a file that the commit has.** When `git checkout HEAD` fails,
+   `rm -f` takes the file away, and the stop's line says that the file is as the commit has it (Neon's
+   run: an `index.lock` that a stand-in left). Remove only a file that the commit does not have. When
+   the file cannot be put back, it stays as `release-pin` wrote it, and the line says so and names
+   `git status`, as the release's own stop does.
+5. **Two rules that no test holds.**
+   - The first and the second number of a version. Neon broke each of the four lines of `higher` for
+     them, and the review compared the second number as text. Each passed every test, because each
+     version that the tests give to `higher` is `0.0.<n>`. Add four cases: `0.9.0` after `v0.10.0` is
+     refused, and `0.10.0` after `v0.9.5` is not; `0.9.9` after `v1.0.0` is refused, and `1.0.0` after
+     `v0.9.9` is not. Each of the four lines, taken out by itself, then fails one of the four.
+   - The first line of the trap in `scripts/release.sh`, which ignores the three signals. Without it
+     every test passes. The review's control holds it: take
+     `scripts/review/step-5c/second-signal.go.txt`, or write a test like it.
+6. **The dry run's trap.** `TestReleaseDryRunThatASignalEnds` failed in 10 of 2,160 cases under load,
+   in both shells (`scripts/review/step-5c/dry-run-under-load.sh`, 12 processes and a count of 30). In
+   each, the dry run left its temporary directory. It is the fault of Step 5a.1's line 5: a signal to
+   a group does not reach each process at one moment. The signal's trap can then end the shell in the
+   middle of its EXIT trap, or the signal can end the `rm` there: the review did not measure which. The
+   test is in the gate, so it can fail the run of `ci.yml` on a release commit. Give the dry run the
+   form that the launcher has: one function that ignores the three signals first and then removes the
+   directory. The EXIT trap runs it, and the signal's trap runs it and then exits with 1. With that
+   change in a copy, the same run had 0 of 2,160.
+
+**Recorded, with no change asked.**
+
+- `release-pin` in a clone that takes no tags (`remote.origin.tagOpt=--no-tags`): the pull of
+  `make push` brings no tag, the gate refuses the marketplace file, and `release-pin` puts the file
+  back (the runs of Codex and of Neon). The gate's line names the command that mends it,
+  `git fetch --tags origin`. A fetch of the one tag by its full name does not move `origin/master` (the
+  review's run), if a later change wants it.
+- No test holds the gate inside the `make push` of `release-pin`: the tests' `make` is a stand-in. The
+  review's run with `pin-with-no-tag.sh` has it.
+- A tag that only the clone has counts as a release in line 1's look: the refusal then names a release
+  that is none (Codex). The comment "the tags of this clone are origin's" says more than is true.
+- A tag of origin with a number of more than nine digits compares wrong (Neon). The release makes no
+  such tag.
+- The line `[ "$known" != 0.0.0 ] || continue` of `release_above` changes nothing: `0.0.0` is higher
+  than no version. No test holds the look at the marketplace's commit's version with
+  `release-version.sh` (Neon), nor the removal of `plugin.json.bak` in `back` (the builder's call e).
+- The driver deletes a branch `rehearsal/542-step-5c` that was on origin before its run, when its own
+  push is refused (Codex). The name is the driver's own.
+- A push that a signal ended can come to its end on origin after the script asked origin. Point 47,
+  "A release that stopped", has that limit now.
+
+**Done when** each line below holds.
+
+- `make check` passes, and ci is green.
+- A test: `release-version.sh` refuses each of `0.0.01`, `00.1.0` and `0.0.00`, with one line.
+- A test: with a marketplace file that cannot be written, the line of `release-pin` says that nothing is
+  changed, and the tree and the commit are as they were.
+- A test holds each line of the stop after origin took the marketplace's commit: no line says that the
+  marketplace is not moved. A test holds each line after a signal in the release's last line, in two
+  cases: before the marketplace's commit, and after that commit and before its push. In the second
+  case, the lines say that the commit is to push first. By a read: the release's line also holds when
+  `release-pin` printed no line.
+- A test: a `git checkout` that fails in `back` does not remove a file that the commit has, and the
+  line says that the file could not be put back.
+- The four cases of line 5 are tests. Each of the four lines of `higher` for the first and the second
+  number, taken out by itself, fails a test. The trap of `scripts/release.sh` without its first line
+  fails a test.
+- `scripts/review/step-5c/dry-run-under-load.sh` with 12 processes and a count of 30 has no case that
+  failed. The landing comment has its line.
+
+**Stop and ask if** a line needs a secret, a token or a permission that the workflow's own token does
+not have, or a change of a ruleset.
+
+**How this step is reviewed.** The reviewing session reviews it alone: the gate, a read of the diff,
+and each new test against its broken rule. It asks no other session. A fault that it finds is corrected
+before a release, as `conventions.md` says of what a review finds. A limit that is no fault is recorded.
+
+When Step 5c.2 is reviewed, the build of work item 542 is done: write the landing comment and move it to
 the board's list for finished work. **The first release is not part of it.** It is the owner's. Before it, a session of Frank's
 reads the repository for what should not be public and reports to him (section 8, point 8). Then he makes
 the repository public, and then he calls

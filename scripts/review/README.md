@@ -41,3 +41,16 @@ inside the work directory. They remove no file: give each run a new work directo
 
 The age at which a lock is taken over is checked by hand: `mkdir` a directory, set its time with `touch`, and
 run `find <it> -prune -mmin +10`, on macOS and in a Debian container.
+
+## Step 5c.1: the release's scripts
+
+In `step-5c/`. They run in copies of the tree, with the stand-ins of `cmd/tally/release_test.go` or with a
+bare origin on the disk. No request leaves the machine, no tag is pushed to GitHub, and no workflow starts.
+They remove no file: give each run a new work directory.
+
+| Script | What it does | What it touches |
+| --- | --- | --- |
+| `break-rules.py <this checkout> <a new work directory> [<name> ...]` | Breaks one rule of the release's scripts at a time in a copy of the tree, and runs the tests of `cmd/tally` on each: 28 rules, four copies at a time. A line that says `EVERY TEST PASSES` is a rule that no test holds. With names, it breaks those rules alone. About fifteen minutes for all rules. | Only the work directory. |
+| `pin-with-no-tag.sh <a new work directory> <this checkout>` | `scripts/release-pin.sh` by itself, in a clone that does not have the release's tag, against a bare origin on the disk. Its `make push` is a stand-in with the chain of the real one, without `go vet` and the tests: the pull, `scripts/checksums-check.sh`, the commit and the push. | Only the work directory. |
+| `second-signal.go.txt` | A test for a copy of the tree: a second signal in the middle of the trap's work of a release that is no dry run. A stand-in for git sends INT and HUP to the script's shell before `git checkout HEAD`. Its first lines say how to run it. | The tests' own temporary directories. |
+| `dry-run-under-load.sh <a copy of the tree> <a new work directory> <processes> <count>` | Runs the dry run's signal test many times, in many processes at a time, and counts the cases that failed and what each left. | Only the work directory. |
