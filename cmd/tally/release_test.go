@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -38,12 +40,23 @@ type scratch struct {
 // file `ci-<sha>`, or `ci` when there is none. `gh run list --workflow
 // release.yml --event push` prints `release-run`, and without that event
 // `release-run-by-hand`. `gh api` prints `api`. Each line of `calls` begins
-// with the GH_REPO that the call had. A file `fail`
+// with the GH_REPO that the call had. The stand-in knows each call that the
+// scripts make: the repository, the workflow, the event, the whole sha of
+// HEAD as the commit, and the address of the release. Any other call writes
+// a line to the file `unknown`, and the test's end fails for that file. A
+// file `fail`
 // makes each call fail. A file whose name ends in `.next` takes the place
 // of its file after the first call that read it.
 const standInGh = `#!/bin/sh
 printf 'GH_REPO=%s %s\n' "$GH_REPO" "$*" >> "$GH_ANSWERS/calls"
 [ ! -e "$GH_ANSWERS/fail" ] || exit 1
+all=$*
+# A call that the stand-in does not know fails the test: the stand-in writes
+# it down, and the test's end looks for that file.
+unknown() {
+  printf '%s: gh %s\n' "$1" "$all" >> "$GH_ANSWERS/unknown"
+  exit 1
+}
 answer() {
   [ -e "$GH_ANSWERS/$1" ] || exit 0
   cat "$GH_ANSWERS/$1"
@@ -52,25 +65,39 @@ answer() {
 }
 case "$1 $2" in
   "run list")
+    shift 2
+    repo=
     workflow=
     sha=
     event=
-    prev=
-    for a in "$@"; do
-      [ "$prev" = --workflow ] && workflow=$a
-      [ "$prev" = --commit ] && sha=$a
-      [ "$prev" = --event ] && event=$a
-      prev=$a
+    while [ $# -gt 0 ]; do
+      [ $# -ge 2 ] || unknown "an argument with no value ($1)"
+      case "$1" in
+        --repo) repo=$2 ;;
+        --workflow) workflow=$2 ;;
+        --commit) sha=$2 ;;
+        --event) event=$2 ;;
+        --limit|--json|--jq) ;;
+        *) unknown "an argument that the stand-in does not know ($1)" ;;
+      esac
+      shift 2
     done
-    if [ "$workflow" = release.yml ]; then
-      [ "$event" != push ] || answer release-run
-      answer release-run-by-hand
-    fi
-    [ ! -e "$GH_ANSWERS/ci-$sha" ] || answer "ci-$sha"
-    answer ci ;;
-  "api "*) answer api ;;
+    [ "$repo" = example/tally ] || unknown "another repository ($repo)"
+    [ "$sha" = "$("$REAL_GIT" rev-parse HEAD)" ] || unknown "a commit that is not the whole sha of HEAD ($sha)"
+    case "$workflow $event" in
+      "ci.yml ")
+        [ ! -e "$GH_ANSWERS/ci-$sha" ] || answer "ci-$sha"
+        answer ci ;;
+      "release.yml push") answer release-run ;;
+      "release.yml ") answer release-run-by-hand ;;
+    esac
+    unknown "a workflow or an event that the stand-in does not know ($workflow, $event)" ;;
+  "api "*)
+    [ $# -eq 4 ] && [ "$3" = --jq ] || unknown "the arguments of gh api"
+    printf '%s\n' "$2" | grep -Eq '^repos/example/tally/releases/tags/v[0-9]+\.[0-9]+\.[0-9]+$' || unknown "an address that the stand-in does not know ($2)"
+    answer api ;;
 esac
-exit 1
+unknown "a call that the stand-in does not know"
 `
 
 // standInMake does what `make push message=...` comes to, without the
@@ -110,8 +137,17 @@ var versionLine = regexp.MustCompile(`"version": "[^"]*"`)
 // it, by a file of `$GH_ANSWERS`. `tag-push-lost`: the push is made, and
 // gives an error. `tag-push-other`: the push fails, and origin has the tag
 // on the commit that the file names. `tag-push-unknown`: the push fails,
-// and `git ls-remote` fails also. Every other call is the real git's.
+// and `git ls-remote` fails also. `no-network`: a call that reads origin
+// fails, and writes a line to the file `unknown`, which fails the test.
+// Every other call is the real git's.
 const standInGit = `#!/bin/sh
+if [ -e "$GH_ANSWERS/no-network" ]; then
+  case "$1" in
+    fetch|pull|push|ls-remote|clone)
+      printf 'a call of git that reads origin, where nothing of the network is read: git %s\n' "$*" >> "$GH_ANSWERS/unknown"
+      exit 1 ;;
+  esac
+fi
 if [ "$1" = push ] && [ "$2" = origin ]; then
   case "$3" in
     v*)
@@ -183,6 +219,11 @@ func newScratch(t *testing.T) *scratch {
 	if out, err := exec.Command("git", "init", "-q", "--bare", "-b", "master", s.origin).CombinedOutput(); err != nil {
 		t.Fatalf("git init --bare: %v\n%s", err, out)
 	}
+	t.Cleanup(func() {
+		if unknown, err := os.ReadFile(filepath.Join(s.gh, "unknown")); err == nil {
+			t.Errorf("a stand-in got a call that it does not know:\n%s", unknown)
+		}
+	})
 	s.git("remote", "add", "origin", originAddress)
 	s.git("config", "url."+s.origin+".insteadOf", originAddress)
 	s.git("push", "-q", "origin", "master")
@@ -252,7 +293,8 @@ type ran struct {
 // test's own, so that the build finds Go's caches, with the stand-ins first
 // on the PATH, no configuration of git but the repository's, a directory of
 // its own for temporary files, and the variables that `more` gives. Five
-// minutes are a hang catcher and no bound.
+// minutes are a hang catcher and no bound: after them the command's process
+// group is ended.
 func (s *scratch) command(more []string, name string, args ...string) ran {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -260,6 +302,13 @@ func (s *scratch) command(more []string, name string, args ...string) ran {
 	cmd := s.prepared(ctx, more, name, args...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
+	// The command has a process group of its own. At the bound the group
+	// ends, and not the command's own process alone. A process that the
+	// command left can still hold the two streams: the wait for them ends
+	// two seconds after the command.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
 	if ctx.Err() != nil {
 		s.t.Fatalf("%s %v did not come back", name, args)
@@ -630,9 +679,17 @@ func TestReleaseDryRun(t *testing.T) {
 	want := newScratch(t)
 	want.pin("0.0.1")
 	before := s.state()
+	// With this file, a call of git that reads origin fails the test.
+	s.write(filepath.Join(s.gh, "no-network"), "", 0o600)
 	got := s.release("0.0.1", "DRY_RUN=1")
 	if got.code != 0 || got.stderr != "" {
 		t.Fatalf("the dry run: %+v", got)
+	}
+	if unknown, err := os.ReadFile(filepath.Join(s.gh, "unknown")); err == nil {
+		t.Fatalf("the dry run read origin:\n%s", unknown)
+	}
+	if err := os.Remove(filepath.Join(s.gh, "no-network")); err != nil {
+		t.Fatal(err)
 	}
 	head := s.git("rev-parse", "HEAD")
 	if wantOut := "release: DRY_RUN=1: a run that is no dry run fetches origin here, with its tags, and refuses when master is not origin's or the tag v0.0.1 is on origin\n" +
@@ -698,10 +755,16 @@ func TestReleaseSteps(t *testing.T) {
 	start := s.git("rev-parse", "HEAD")
 	want := newScratch(t)
 	want.pin("0.0.1")
-	s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
+	// A published release with four files is not the release yet: the
+	// script asks again, and takes the one with five.
+	s.write(filepath.Join(s.gh, "api"), "false 4\n", 0o600)
+	s.write(filepath.Join(s.gh, "api.next"), "false 5\n", 0o600)
 	got := s.release("0.0.1")
 	if got.code != 0 || ownLines(got.stderr) != "" {
 		t.Fatalf("the release: %+v", got)
+	}
+	if asked := strings.Count(string(must(os.ReadFile(filepath.Join(s.gh, "calls")))), " api repos/example/tally/releases/tags/v0.0.1 "); asked != 2 {
+		t.Fatalf("the script asked for the release %d times: a release with four files, and then with five, is two times", asked)
 	}
 	commit := s.git("rev-parse", "HEAD")
 	if s.read("plugin/bin/VERSION") != "0.0.1\n" || !strings.Contains(s.read("plugin/.claude-plugin/plugin.json"), `"version": "0.0.1"`) || s.read("plugin/bin/checksums.txt") != want.read("plugin/bin/checksums.txt") {
@@ -844,51 +907,89 @@ func TestReleaseThatStoppedBeforeItsTag(t *testing.T) {
 	}
 }
 
+// startInAGroup starts a command in a process group of its own, as the
+// launcher's tests start a launcher: with the pipe that says when its last
+// process is gone, and with the same end of the test. The end sends KILL to
+// the group only when its look at the pipe saw a process that is left, and
+// it collects the command's process on each path, one time.
+func startInAGroup(t *testing.T, ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd) *launcherStart {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		cancel()
+		t.Fatal(err)
+	}
+	cmd.ExtraFiles = []*os.File{w}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.WaitDelay = 2 * time.Second
+	err = cmd.Start()
+	_ = w.Close()
+	if err != nil {
+		_ = r.Close()
+		cancel()
+		t.Fatal(err)
+	}
+	s := &launcherStart{t: t, args: cmd.Args, group: cmd.Process.Pid, pipe: r}
+	var once sync.Once
+	var got launched
+	var waitErr error
+	var late bool
+	s.collect = func() (launched, bool, error) {
+		once.Do(func() {
+			waitErr = cmd.Wait()
+			late = ctx.Err() != nil
+			cancel()
+			got = launched{code: cmd.ProcessState.ExitCode()}
+		})
+		return got, late, waitErr
+	}
+	t.Cleanup(func() {
+		defer func() { _ = r.Close() }()
+		defer s.collect()
+		kill, err := s.left()
+		if err != nil {
+			t.Errorf("the look at the pipe of %v: %v: no KILL is sent", cmd.Args, err)
+		}
+		if kill {
+			_ = syscall.Kill(-s.group, syscall.SIGKILL)
+			s.untilEnded(fmt.Sprintf("the end of %v and of what it started, after KILL", cmd.Args))
+		}
+	})
+	return s
+}
+
 // A dry run that a signal ends leaves no copy of the tree, in each shell
 // of this machine. dash does not run its EXIT trap when a signal ends it:
 // the script has a trap for the signal also. The stand-in for make holds
 // the build, and the test sends TERM to the script's shell first and then
-// to its group: the launcher's tests say why.
+// to its group: the launcher's tests say why. Each shell has a part of its
+// own, with its own end.
 func TestReleaseDryRunThatASignalEnds(t *testing.T) {
 	for _, shell := range shells() {
-		s := newScratch(t)
-		s.write(filepath.Join(s.gh, "hold-cross"), "", 0o600)
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		cmd := s.prepared(ctx, []string{"work_item=542", "DRY_RUN=1"}, shell, "scripts/release.sh", "0.0.1")
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		if err := cmd.Start(); err != nil {
-			cancel()
-			t.Fatal(err)
-		}
-		group := cmd.Process.Pid
-		waited := make(chan error, 1)
-		go func() { waited <- cmd.Wait() }()
-		t.Cleanup(func() {
-			_ = syscall.Kill(-group, syscall.SIGKILL)
-			cancel()
+		t.Run(filepath.Base(shell), func(t *testing.T) {
+			s := newScratch(t)
+			s.write(filepath.Join(s.gh, "hold-cross"), "", 0o600)
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			run := startInAGroup(t, ctx, cancel, s.prepared(ctx, []string{"work_item=542", "DRY_RUN=1"}, shell, "scripts/release.sh", "0.0.1"))
+			tmp := filepath.Join(filepath.Dir(s.dir), "tmp")
+			until(t, "the dry run's build in its copy", func() bool { return exists(filepath.Join(s.gh, "cross-called")) })
+			if entries, _ := os.ReadDir(tmp); len(entries) != 1 {
+				t.Fatalf("in the build: the directory for temporary files holds %v", entries)
+			}
+			if err := syscall.Kill(run.group, syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Kill(-run.group, syscall.SIGTERM); err != nil {
+				t.Fatal(err)
+			}
+			if got, late, _ := run.collect(); late || got.code == 0 {
+				t.Fatalf("the dry run that a signal ended: %+v, at the test's bound: %v", got, late)
+			}
+			run.untilEnded("the end of the dry run and of what it started")
+			if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+				t.Fatalf("the dry run that a signal ended left %v", entries)
+			}
 		})
-		tmp := filepath.Join(filepath.Dir(s.dir), "tmp")
-		until(t, shell+": the dry run's build in its copy", func() bool { return exists(filepath.Join(s.gh, "cross-called")) })
-		if entries, _ := os.ReadDir(tmp); len(entries) != 1 {
-			t.Fatalf("%s, in the build: the directory for temporary files holds %v", shell, entries)
-		}
-		if err := syscall.Kill(group, syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
-		if err := syscall.Kill(-group, syscall.SIGTERM); err != nil {
-			t.Fatal(err)
-		}
-		select {
-		case <-waited:
-		case <-ctx.Done():
-			t.Fatalf("%s: the dry run did not end after the signal", shell)
-		}
-		if cmd.ProcessState.ExitCode() == 0 {
-			t.Fatalf("%s: the dry run that a signal ended gave 0", shell)
-		}
-		if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
-			t.Fatalf("%s: the dry run that a signal ended left %v", shell, entries)
-		}
 	}
 }
 
