@@ -796,7 +796,7 @@ Settled on 2026-11-28 for step 5, with the owner's rulings of that day on work i
 and 3, and the comments on the work item) and the facts of experiment E5:
 
 47. **A release that others can install.** Only this repository changes. A release is the owner's to call:
-    the steps 5a to 5c make one possible and cut none (with Steps 5a.1 to 5a.4, 5b.1 and 5b.2, the
+    the steps 5a to 5c make one possible and cut none (with Steps 5a.1 to 5a.4, 5b.1, 5b.2 and 5c.1, the
     corrections of the reviews).
     - **What a member gets.** The plugin's files of the last release's commit, and that release's binary
       from this repository's release page. Nothing of what `master` holds since. Brigade's marketplace
@@ -992,7 +992,8 @@ and 3, and the comments on the work item) and the facts of experiment E5:
     - **What is the owner's**, and no step does it: to make the repository public, after a session of
       Frank's has read it for what should not be public and reported to him (until his word of
       2026-11-28 the reading was his own session's: section 8, point 8); to call the first release; to
-      protect the release tags by a ruleset.
+      protect the release tags by a ruleset (done: `protect-release-tags` is there since 2026-11-27, and it
+      forbids a change and a removal of a tag `v*`).
     - **Not in it**: Windows; a listing in Brigade's marketplace; a signature beside the checksums; a
       way to install with no network. Each needs the owner's word.
 
@@ -2405,8 +2406,130 @@ release writes names the `https` URL.
 
 **Stop and ask if** Claude Code refuses a `git-subdir` entry where E5's worked.
 
-Then the build of work item 542 is done: write the landing comment and move it to the board's list for
-finished work. **The first release is not part of it.** It is the owner's. Before it, a session of Frank's
+**Reviewed on 2026-11-29** by Frank's session `reviewer-session-usage-frank`, on commits 3f0ba59 and
+10df77c. Each "Done when" line holds. Six things are to correct before a release: Step 5c.1, below. None
+lets a wrong binary out. The review:
+
+- `make check` passes, and ci is green on both commits. Origin has `master` alone, no tag and no release.
+- `invariants.md` has the four sentences of section 8, point 8, word for word, and no other change. The
+  changelog's sentence on a background process has the same words.
+- `scripts/marketplace.sh` writes the form of point 47. The tree has no marketplace file, as point 47
+  says of the time before the first release.
+- In a scratch clone: the dry run prints line 6 with the file. Six refusals of `make release-pin` give
+  one line each, and the tree and the tags are as they were.
+- The two marks of Step 5b's refusal are gone from the script and from the tests. A run of
+  `make release` that is no dry run can now cut a release. No review ran one.
+- The reviewing session accepts the seven calls of the builder's message of that day, a to g. Call f is
+  right: a member's first prompt can come before the binary, and Tally then counts from a later prompt.
+- Two of Frank's other sessions read the step, at Frank's word to use them. The Codex CLI session
+  `frank-brigade-codex-reviewer` read it for its trust boundary: seven findings as faults.
+  `frank-brigade-agy-neon` (Antigravity CLI on Gemini 4 Neon) read it for its behaviour, its tests and
+  the truth of its pages: three as faults, four as no fault. Neon found no sentence of the README's
+  "Install" that the launcher contradicts in what it does.
+- The reviewing session confirmed lines 1 to 4 below by a read of the scripts and the pages. Lines 5
+  and 6 are Neon's runs: it broke eleven rules of the two scripts in a copy, and six passed every test.
+- The reviewing session did not run the rehearsal of an install: it read the driver and row T-67.
+- Not checked: an install over `https` from a public repository; an install with a binary to fetch; the
+  job `publish`; line 6 and `make release-pin` with the real `make push`.
+
+### Step 5c.1. The corrections of the review of Step 5c (work item 542)
+
+Four pages, three scripts, their tests and one driver. No release is cut, and no tag is pushed. The
+first release, and the look through the repository for what should not be public, come after this step.
+
+**This step does not change the bullet on sharing** of `invariants.md`, which says "sends nothing
+anywhere". The launcher's download is the fact that the question of 2026-11-28 to the owner is about
+(a comment on work item 542). Line 1 makes the pages say that fact exactly. The owner's answer says
+what the bullet becomes.
+
+**Do.**
+
+1. **Sentences on the fetch that say more than is true.**
+   - "It sends no fact of you or of a session", in the README, in `CHANGELOG.md` and in the first
+     comment of `plugin/bin/tally`. The address of the download names the release's version, the
+     machine's system and its processor type. `curl` sends its own name and version. GitHub sees the
+     machine's network address, as for each download. Say that. Say also what does not go out: nothing
+     of a session, no count, no name of a member or of a work item.
+   - "one request", in the same three places and in ADR 0007. `curl` follows GitHub's answer to a
+     second address. Say one download.
+   - "runs only a file that matches", in the README, in ADR 0007 and in the first comment of
+     `scripts/checksums-check.sh`. The launcher checks the file when it fetches it. A file in its place
+     runs with no second check, and a developer's binary runs with none. Say when the launcher checks.
+   - ADR 0007 names a ruleset for the release tags among the owner's things. `protect-release-tags` is
+     there since 2026-11-27, as `gates.md` says.
+   An ADR's "Decision" section does not change (`docs/decisions/README.md`). So ADR 0007 gets one
+   `Corrected:` entry in its header, which says what was wrong and what holds. The README can also
+   name the two processor types and the tool that checks the file (`shasum` or `sha256sum`).
+2. **A signal in a release that is no dry run.** Only the dry run has a trap. A signal in line 2 leaves
+   the version files changed. A signal after the tag is made here and before its push leaves a tag
+   here. In both cases the script prints no line, and the same command then refuses. `release-pin` has
+   the same gap: the file is written, and no commit is made. Give the real path of the two scripts a
+   trap for HUP, INT and TERM. The trap ignores the three signals first. Before the release commit, it
+   puts the three files back and prints a STOPPED line. After the tag is made here, it asks origin for
+   the tag. With no tag on origin, it takes the tag away here: the same command can run again. With
+   the tag on origin, it prints a STOPPED line that names `make release-pin`. In `release-pin`, it
+   puts the marketplace file back.
+3. **A version that is no step up.** `release-pin` refuses a commit that comes before the marketplace's.
+   A lower version from a later commit passes it: after 0.2.0, a release 0.1.5 moves the marketplace to
+   0.1.5. Claude Code finds an update by the version, so members stay at 0.2.0. In line 1 of the
+   release, refuse a version that is not higher than each tag `v<n>.<n>.<n>` of origin. The first
+   release has no tag to be held to, and the try after a tag whose run failed is the next version. In
+   `release-pin`, refuse a version that is lower than the version of the marketplace's commit. Also,
+   `scripts/checksums-check.sh` takes a tag `v0.0.0` as a release's tag (Neon's run): `0.0.0` is no
+   release.
+4. **The repository that the marketplace file names.** `scripts/marketplace.sh` writes the address of
+   `appshapes/tally`. `release-pin` reads the tag and the release of the repository that origin's
+   address names, which can be another one. Refuse, in the release and in `release-pin`, an origin that
+   is not the repository of the marketplace file's address. The scripts take that name from one
+   place. The launcher has the name in its own address: a test holds the two equal.
+5. **Rules of the pin that no test holds** (Neon's runs, on a copy of 10df77c: six broken rules passed
+   every test, and four of them are of weight). They are: `release-pin` with no fetch of origin's
+   `master`; with no fetch of origin's tags; with no refusal of a marketplace file that has no `sha`
+   line; and a checksums check that takes `v0.0.10` for `v0.0.1`. Add four tests. One has an origin
+   that moved since the clone's last fetch. One has a tag that origin has and the clone does not. One
+   has a marketplace file that no release wrote. One holds the line `behind:` with those two versions.
+6. **The driver of the install's rehearsal** (`scripts/experiments/step-5c-live-checks/install.sh`).
+   - A failure after the push of the scratch branch leaves that branch on origin: no trap removes it.
+   - With a scratch directory that is no absolute path, `HOME` is relative. The launcher then ends at
+     once with 0, and the driver's check of the hooks holds nothing.
+   - It compares the files that the commit has. A file more in the install does not fail it. A pipe
+     hides a `git ls-tree` that fails.
+   - A pipe to `tail`, and an `echo` of the command's output, each hide a `claude` command that fails.
+   Correct the four. Run the rehearsal again, and correct row T-67 to what the new run shows.
+
+**Recorded, with no change asked.** `make push` pulls and pushes with no remote named, as Brigade's
+does: a `master` that follows another remote goes there. `release-pin` and line 5 count five files and
+do not hold their names; the workflow holds the names before it publishes. `release-pin` writes through
+a `.claude-plugin` that is a symbolic link; the gate refuses a file that is one. When the marketplace
+is at the version already, `release-pin` compares with no look at the last line's end; the gate holds
+the file to the byte. A `make push` that fails at the first release leaves an empty `.claude-plugin`.
+The gate's line `behind:` is the same for a pin that is newer. Two of the six broken rules of line 5
+get no test: the look for `gh`, and a tag of origin that is no annotated tag.
+
+**Done when** each line below holds; a line that is no test has its output in the landing comment.
+
+- `make check` passes, and ci is green.
+- By a read: the places of line 1 have their corrections, and ADR 0007 has its `Corrected:` entry with
+  an unchanged "Decision".
+- Tests, in each shell of the machine. A signal in line 2 of a release puts the three files back and
+  prints the stop's line, and the same command then runs to its end. A signal between the tag here and
+  its push ends with the line of its case. A signal in `release-pin` puts the marketplace file back.
+- Tests: the release refuses a version that is not higher than a tag of origin, and takes the first
+  release and the next version. `release-pin` refuses a version lower than the marketplace's. A tag
+  `v0.0.0` is no release's tag for the checksums check.
+- Tests: an origin that is not the marketplace's repository is refused, by the release and by
+  `release-pin`. The launcher's address and the scripts' name are the same repository.
+- Each of the four scripts of line 5, broken as that line says, fails a test.
+- The rehearsal of an install again, with the corrected driver. The install has the files of the pinned
+  commit and no file more. A scratch directory that is no absolute path, and a `claude` command that
+  fails, each stop the driver. The scratch branch is removed, also when the driver ends early. Row
+  T-67 says what the new run shows.
+
+**Stop and ask if** a line needs a secret, a token or a permission that the workflow's own token does
+not have, or a change of a ruleset.
+
+When Step 5c.1 is reviewed, the build of work item 542 is done: write the landing comment and move it to
+the board's list for finished work. **The first release is not part of it.** It is the owner's. Before it, a session of Frank's
 reads the repository for what should not be public and reports to him (section 8, point 8). Then he makes
 the repository public, and then he calls
 `make release version=0.1.0 work_item=<the release's work item>`, and the README's status line changes in
