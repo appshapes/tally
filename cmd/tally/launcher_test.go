@@ -206,28 +206,52 @@ type launcherStart struct {
 	collect func() (launched, bool, error)
 }
 
-// gone says whether no process holds the pipe, at this moment: it reads
-// the pipe and does not wait.
-func (s *launcherStart) gone() bool {
+// look reads the pipe one time, and does not wait. It says what it saw:
+// the pipe's end, which is no process left; or a process that still holds
+// the pipe; or an error of the look itself, which is neither. A read
+// deadline that has passed is such an error: the read is then not made.
+func (s *launcherStart) look() (ended bool, err error) {
 	conn, err := s.pipe.SyscallConn()
 	if err != nil {
-		return false
+		return false, err
 	}
-	gone := false
-	_ = conn.Read(func(fd uintptr) bool {
+	var read bool
+	var saw error
+	err = conn.Read(func(fd uintptr) bool {
+		read = true
 		var buf [64]byte
 		for {
 			n, err := syscall.Read(int(fd), buf[:])
+			// The loop reads again after bytes, and after a signal that
+			// came in the read.
 			if n > 0 || err == syscall.EINTR {
 				continue
 			}
-			// The pipe's end is a read of nothing with no error. A pipe that
-			// a process still holds gives EAGAIN: the read end does not wait.
-			gone = n == 0 && err == nil
+			// The pipe's end is a read of nothing with no error.
+			ended, saw = n == 0 && err == nil, err
 			return true
 		}
 	})
-	return gone
+	switch {
+	case err != nil:
+		return false, err
+	case !read:
+		return false, errors.New("the pipe was not read")
+	case ended:
+		return true, nil
+	case saw == syscall.EAGAIN:
+		// A process still holds the pipe: the read end does not wait.
+		return false, nil
+	}
+	return false, saw
+}
+
+// left says whether the test's end sends KILL to the group: only when the
+// look saw a process that holds the pipe. An error of the look is no proof
+// that a process is left, so it sends nothing, and the error comes back.
+func (s *launcherStart) left() (kill bool, err error) {
+	ended, err := s.look()
+	return err == nil && !ended, err
 }
 
 // untilEnded waits until no process is left of this start: of the launcher
@@ -237,6 +261,9 @@ func (s *launcherStart) untilEnded(what string) {
 	if err := s.pipe.SetReadDeadline(time.Now().Add(time.Minute)); err != nil {
 		s.t.Fatal(err)
 	}
+	// The deadline goes away at the end of this wait: a deadline that has
+	// passed stops each later look before it reads.
+	defer func() { _ = s.pipe.SetReadDeadline(time.Time{}) }()
 	var buf [64]byte
 	for {
 		_, err := s.pipe.Read(buf[:])
@@ -305,20 +332,27 @@ func (l *launcher) start(script, stdin string, args ...string) func() launched {
 	l.last = s
 	l.pid = s.group
 	// The test's end, set here, before a wait: a test that fails in a wait
-	// leaves no process. It reads the pipe by itself, and sends KILL to the
-	// group only when a process still holds the pipe. Then it collects the
-	// launcher's process, on each path one time.
+	// leaves no process. It looks at the pipe by itself, and sends KILL to
+	// the group only when the look saw a process that holds the pipe. An
+	// error of the look fails the test, and sends nothing. On each path it
+	// collects the launcher's process, one time, and closes the pipe: the
+	// two are deferred, so a wait that fails after the KILL does not skip
+	// them.
 	//
-	// A small window stays. The last process can end between the read and
+	// A small window stays. The last process can end between the look and
 	// the KILL. When the test collected the launcher before, the group's
 	// number is then free, and another group can get it in that moment.
 	l.t.Cleanup(func() {
-		if !s.gone() {
+		defer func() { _ = r.Close() }()
+		defer s.collect()
+		kill, err := s.left()
+		if err != nil {
+			l.t.Errorf("the look at the pipe of the launcher %v: %v: no KILL is sent", args, err)
+		}
+		if kill {
 			_ = syscall.Kill(-s.group, syscall.SIGKILL)
 			s.untilEnded(fmt.Sprintf("the end of the launcher %v and of what it started, after KILL", args))
 		}
-		s.collect()
-		_ = r.Close()
 	})
 	return func() launched {
 		l.t.Helper()
@@ -388,6 +422,45 @@ func (l *launcher) sleepThatWritesItsCaller() {
 func (l *launcher) waits(pid int) bool {
 	calls, _ := os.ReadFile(filepath.Join(l.home, "sleep-calls"))
 	return strings.Contains("\n"+string(calls), fmt.Sprintf("\n%d sleep 1\n", pid))
+}
+
+// The test's end sends KILL to a launcher's group only with a proof that a
+// process of it is left. A launcher whose processes have all ended: the
+// look sees the pipe's end, and nothing is sent. The same start with a read
+// deadline that has passed on its pipe: the look does not read, it gives
+// its error, and nothing is sent. A launcher whose download still runs: the
+// look sees a process that holds the pipe. The test needs no wait.
+func TestTheEndOfATestSendsKillOnlyWithAProof(t *testing.T) {
+	l := newLauncher(t, "1.2.3")
+	l.warm("1.2.3")
+	if got := l.run("", "report"); got.code != 7 {
+		t.Fatalf("a command with a warm cache: %+v", got)
+	}
+	ended := l.last
+	ended.untilEnded("the end of the command")
+	if kill, err := ended.left(); kill || err != nil {
+		t.Fatalf("a launcher that has ended: KILL %v, %v", kill, err)
+	}
+	if err := ended.pipe.SetReadDeadline(time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	kill, err := ended.left()
+	// The deadline goes away before the test's end, which looks again.
+	if err := ended.pipe.SetReadDeadline(time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if kill || err == nil {
+		t.Fatalf("a launcher that has ended, with a deadline that has passed: KILL %v, %v: want no KILL, and the look's error", kill, err)
+	}
+
+	running := newLauncher(t, "1.2.3")
+	running.hold()
+	if got := running.run("{}", "hook", "SessionStart"); got.code != 0 {
+		t.Fatalf("hook SessionStart on a cold cache: %+v", got)
+	}
+	if kill, err := running.last.left(); !kill || err != nil {
+		t.Fatalf("a launcher whose download runs: KILL %v, %v", kill, err)
+	}
 }
 
 // hold makes the stand-in for curl wait until the test lets it go. At the

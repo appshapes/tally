@@ -20,6 +20,12 @@ or whose processes are not gone two minutes after the signal, is a hang. The dri
 apart, and ends with 1 when one of them is not 0. It sends KILL to a group only when the pipe says that a
 process of it is left.
 
+Two limits of the driver itself. A small window stays at that KILL: the last process can end between the read
+of the pipe and the signal, and the group's number can then be another group's. And the driver sends TERM
+after it collected the hook's process, with no look at the pipe in that moment: when the download has ended by
+then, the group's number is free, and the TERM can go to another group in the same way. The stand-in for curl
+is a `sleep` of one hour, so the download does not end by itself in a run.
+
 With `trace`, the background shell writes each command it runs to a file, and the driver prints the end of
 that file for each fault. The trace changes the timing: it is how the second fault below was found.
 
@@ -155,7 +161,8 @@ def worker(launcher, shell, runs, name, trace):
                 print("%s run %d: FAULT: the new files %s, the lock %s\n%s" % (name, run, new_files(), os.path.isdir(lock), end_of_trace), flush=True)
         finally:
             # What is left of the hook, when the pipe says that a process is left: the stand-in for curl is a
-            # long `sleep`. A group that has ended gets no KILL: its number can be another group's by then.
+            # long `sleep`. A group that the pipe shows as ended gets no KILL. A small window stays: the last
+            # process can end between this read and the signal, and its group's number can be another group's.
             if hook is not None and not at_end(ended, 0):
                 try:
                     os.killpg(hook.pid, signal.SIGKILL)
