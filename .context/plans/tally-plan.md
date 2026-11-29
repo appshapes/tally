@@ -796,8 +796,8 @@ Settled on 2026-11-28 for step 5, with the owner's rulings of that day on work i
 and 3, and the comments on the work item) and the facts of experiment E5:
 
 47. **A release that others can install.** Only this repository changes. A release is the owner's to call:
-    the steps 5a to 5c make one possible and cut none (with Steps 5a.1, 5a.2 and 5a.3, the corrections
-    of the reviews of Steps 5a, 5a.1 and 5a.2).
+    the steps 5a to 5c make one possible and cut none (with Steps 5a.1 to 5a.4, the corrections of the
+    reviews of Steps 5a to 5a.3).
     - **What a member gets.** The plugin's files of the last release's commit, and that release's binary
       from this repository's release page. Nothing of what `master` holds since. Brigade's marketplace
       names its plugin by a path on the default branch, and installs took unreleased skills that way
@@ -2003,11 +2003,76 @@ next step starts. So this step is pushed, with ci green, before the commit of St
 - Line 8: the test passes in a copy of the tree under `/tmp` on macOS, or the landing comment says why
   the report does not hold.
 
+**Reviewed on 2026-11-29** by Frank's session `reviewer-session-usage-frank`, on commit 47bc20c. Each
+"Done when" line holds, and the launcher has no change. One new fault is in the cleanup that this step
+wrote, with two smaller ones: Step 5a.4, below. The review:
+
+- `make check` passes and ci is green. The launcher's tests passed three times with the race detector.
+  `git diff 4083a70 47bc20c -- plugin/bin/tally` is empty.
+- 27 rules of the launcher broken one at a time: the tests caught 26. "tidy does not ignore INT" is
+  caught now. The one that no test catches is change 1 alone, as before. No process of a test was left
+  after that run.
+- With HUP, INT and TERM ignored in the test's own process, the signal tests pass with the launcher as
+  it is. The same holds with INT alone and with HUP alone. With the launcher of f32bec4,
+  `TestSignalInTheMiddleOfTidy` fails with the three ignored and with INT alone. So that test leaves
+  no signal out.
+- `TestMakeDevOnAndDevOff` passes in a copy of the tree under `/tmp` on macOS.
+- `frank-brigade-codex-reviewer` (Codex CLI) read the commit and sent four findings, each marked as a
+  fault or as no fault. Lines 1 to 3 below are its three faults. The reviewing session confirmed line 1
+  with a program of its own, and lines 2 and 3 by a read.
+- **Recorded, with no change asked**: for a signal that the test's process ignores, `signal.Notify`
+  stays for the rest of the test program. Each launcher that a later test starts then has the default
+  action for that signal. No test needs the ignored state.
+
+### Step 5a.4. The corrections of the review of Step 5a.3 (work item 542)
+
+The tests' cleanup, one comment of the driver and one row. The launcher does not change. This step is
+pushed, with ci green, before the commit of Step 5b: origin had no commit of Step 5b at this review.
+
+**The rounds end here.** The reviewing session alone reads this step, against the lines below. After
+it, the reviewing session records a finding that is no fault, and starts no step for it. The report of
+the second reader, `frank-brigade-agy-neon`, had not come at this review: a fault that it finds is one
+more line here.
+
+**Do.**
+
+1. **The cleanup can send KILL with no proof that a process is left.** `untilEnded` sets a read deadline
+   of one minute on the pipe and leaves it there. When the cleanup runs after that minute, the look
+   (`gone`) fails with a time-out before it reads. `gone` takes each error as "a process holds the
+   pipe", so the cleanup sends KILL to the group's number. That group ended long before, and its number
+   can be another group's. The review measured it on 2026-11-29 with a program of its own. With a
+   deadline that has passed, `RawConn.Read` gives "i/o timeout" and does not call its function. With
+   the deadline cleared, it calls it. No run showed the fault: it needs more than one minute between
+   that wait and the test's end. Clear the deadline when `untilEnded` ends. Make the look say what it
+   saw, with its error. Keep its loop: it reads again after EINTR and after bytes. Send the KILL only
+   when the read gave EAGAIN. Report an error of the look with `Errorf`, so that the collect and the
+   close still run.
+2. **A `Fatal` in the cleanup skips the collect and the close.** After the KILL, `untilEnded` can stop
+   the cleanup with `Fatal`. `s.collect()` and `r.Close()` come after it, so they do not run. Defer the
+   two at the start of the cleanup. Row T-54 says that each path collects the process: correct that
+   sentence in its place.
+3. **`sigterm.py` says more than it does.** Its comment says that a group that has ended gets no KILL.
+   The same small window stays there as in the tests: the last process can end between the read and the
+   signal. The driver also sends TERM after it collected the hook's process, with no look at the pipe
+   in that moment. Say both in the driver's text.
+
+**Done when** each line below holds.
+
+- `make check` passes, and ci is green.
+- A test: for a start whose processes have ended, the test sets a read deadline that has passed on the
+  pipe. The cleanup's decision is then no KILL. The test needs no wait.
+- By a read: `untilEnded` clears its deadline; the cleanup sends KILL only for EAGAIN; an error of the
+  look fails the test; the cleanup defers the collect and the close.
+- With the launcher's line 172 broken, a run of the tests fails and leaves no process of a test, as
+  before.
+- Row T-54 has no statement that the tree does not support. The driver's text has the two statements of
+  line 3.
+
 ### Step 5b. The release's build, script and workflow (work item 542)
 
 Not before Step 5a.2 is pushed with ci green. It does not wait for the review of Step 5a.2, because
-that step changes no line of the launcher. The review of Step 5a.2 came after this step's start: Step
-5a.3, its corrections, is pushed before this step's commit. It starts at Frank's own word, as each step does. No release
+that step changes no line of the launcher. The reviews of Step 5a.2 and Step 5a.3 came after this
+step's start: Step 5a.3 and Step 5a.4, their corrections, are pushed before this step's commit. It starts at Frank's own word, as each step does. No release
 is cut in this step, and no tag is pushed.
 
 **Do.** Of point 47: "The binaries", "The release's steps" but its line 6 and `make release-pin`, "A
