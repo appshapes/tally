@@ -7,23 +7,25 @@
 
 # The release's build (the plan's point 47, "The binaries"): the bytes of a binary depend on the source and on
 # the version alone. So the toolchain is the one of go.mod, forced, and no setting of this machine's user goes in.
+# `override`: a value from the command line or from MAKEFLAGS does not take the place of one of the four
+# variables of the build (go_build_env, go_build_flags, release_targets, sha256).
 # GOENV=off: Go then reads no file of settings that `go env -w` wrote; an empty variable alone does not hide a
 # value of that file. GOWORK=off: no go.work above the tree goes in.
-go_build_env := GOENV=off GOWORK=off GOTOOLCHAIN=go$(shell sed -n 's/^go //p' go.mod) CGO_ENABLED=0 GOFLAGS= GOEXPERIMENT= GOFIPS140=off GODEBUG= GOAMD64=v1 GOARM64=v8.0
-go_build_flags := -trimpath -buildvcs=false
+override go_build_env := GOENV=off GOWORK=off GOTOOLCHAIN=go$(shell sed -n 's/^go //p' go.mod) CGO_ENABLED=0 GOFLAGS= GOEXPERIMENT= GOFIPS140=off GODEBUG= GOAMD64=v1 GOARM64=v8.0
+override go_build_flags := -trimpath -buildvcs=false
 
 # The four files of a release, in the order of their names.
-release_targets := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64
+override release_targets := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64
 
 required := .brigade.json .context/plans/tally-execution-log.md .context/plans/tally-plan.md AGENTS.md \
             CHANGELOG.md CLAUDE.md LICENSE README.md docs/agent/repository/conventions.md \
             docs/agent/repository/gates.md docs/agent/repository/invariants.md docs/decisions/0000-template.md \
             docs/decisions/README.md
 
-sha256 := $(if $(shell command -v sha256sum),sha256sum,shasum -a 256)
+override sha256 := $(if $(shell command -v sha256sum),sha256sum,shasum -a 256)
 
 # The repository's own shell scripts: `make check` runs `sh -n` and shellcheck on each.
-shell_scripts := scripts/checksums-check.sh scripts/release-ci-check.sh scripts/release.sh
+shell_scripts := scripts/checksums-check.sh scripts/release-ci-check.sh scripts/release-version.sh scripts/release.sh
 
 # ========== Help ==========
 

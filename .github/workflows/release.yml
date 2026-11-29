@@ -6,7 +6,9 @@
 #   - plugin/bin/VERSION and plugin.json hold the tag's version;
 #   - `make cross` gives the checksums that are committed, byte for byte;
 #   - then it publishes the release with the four binaries and checksums.txt: made as a draft, and published
-#     when the five files are on it. A step that fails publishes nothing and leaves no draft.
+#     when the five files are on it. A step that fails publishes nothing, and the job then takes its draft
+#     away. A run whose runner is lost, or that runs out of time, can leave a draft: no step of that run can
+#     prevent it. So the job takes away each draft of its tag before it makes its own.
 #
 # Started by hand it is a rehearsal and never publishes. It takes one input, `version`, which stands in the
 # place of the tag's version, and it runs on the branch it is started on. The line about `master` and ci.yml is
@@ -62,8 +64,8 @@ jobs:
           else
             v=${GITHUB_REF_NAME#v}
           fi
-          printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not a version <n>.<n>.<n>: '$v'" >&2; exit 1; }
-          [ "$v" != 0.0.0 ] || { echo "0.0.0 is the version of no release" >&2; exit 1; }
+          # One check for the script and for this workflow: <n>.<n>.<n>, one line, and not 0.0.0.
+          sh scripts/release-version.sh "$v"
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Is this tag published already?
         id: published
@@ -151,6 +153,15 @@ jobs:
           [ "v$RELEASE_VERSION" = "$GITHUB_REF_NAME" ] || { echo "the version '$RELEASE_VERSION' is not the tag's, $GITHUB_REF_NAME" >&2; exit 1; }
           make cross version="$RELEASE_VERSION"
           cmp dist/checksums.txt plugin/bin/checksums.txt
+      - name: Take away each draft of this tag that a run before left
+        # A run whose runner was lost can leave a draft, and a second draft of one tag stops the step that
+        # publishes. Drafts only, by their ids: a published release is not touched.
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.draft == true and .tag_name == \"${GITHUB_REF_NAME}\") | .id" \
+            | while read -r id; do
+                echo "taking away the draft ${id} of ${GITHUB_REF_NAME}, which a run before this one left"
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${id}"
+              done
       - name: Make the release as a draft, with its five files
         # --verify-tag: the release is for the tag that is there, and gh never makes a tag.
         run: |

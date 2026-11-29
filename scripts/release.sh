@@ -54,6 +54,37 @@ refuse() {
   say "DRY_RUN=1: a run that is no dry run refuses here: $1"
 }
 
+# origin_repo prints the GitHub repository that origin's address names, `<owner>/<name>`, or nothing. It reads
+# the address as the clone's configuration has it. Each call of `gh` gets that name: `gh` by itself takes a
+# repository from GH_REPO of the caller's environment, or from any remote of the clone.
+origin_repo() {
+  url=$(git config --get remote.origin.url 2>/dev/null) || return 0
+  case $url in
+    git@github.com:*) url=${url#git@github.com:} ;;
+    https://github.com/*) url=${url#https://github.com/} ;;
+    ssh://git@github.com/*) url=${url#ssh://git@github.com/} ;;
+    *) return 0 ;;
+  esac
+  url=${url%/}
+  url=${url%.git}
+  case $url in
+    ''|/*|*/|*/*/*|*[!A-Za-z0-9._/-]*) return 0 ;;
+    */*) printf '%s' "$url" ;;
+  esac
+}
+
+# back puts the two version files and the checksums back as the commit has them, in the index and in the tree.
+back() {
+  git checkout HEAD -- "$version_file" "$plugin_json" "$committed" 2>/dev/null
+}
+
+# stop_before_the_commit <what failed>: a failure of line 2 or 3 before the release commit. The three files go
+# back, so that the same command can run again in a clean tree.
+stop_before_the_commit() {
+  back || die "STOPPED: $1, before the release commit, and no tag is made. The version files and the checksums could not be put back: look at git status"
+  die "STOPPED: $1, before the release commit, and no tag is made. The version files and the checksums are as the commit has them. Mend what failed, and run the same command again"
+}
+
 # ci_green <sha>: ci.yml has a green run on the commit. The check's lines of progress go to stdout as they come.
 # When it stops, what it said comes back in $ci_said, and this script puts it into its own one line.
 ci_green() {
@@ -69,11 +100,8 @@ ci_green() {
 }
 
 # ---- 1. the refusals ----------------------------------------------------------------------------------------
-# The first look holds the whole text: grep reads a line at a time, and a version of two lines is none.
-case $v in
-  ''|*[!0-9.]*) die "not a version <n>.<n>.<n>: it is empty, or it has a character that no version has (usage: make release version=<n>.<n>.<n> work_item=<n>)" ;;
-esac
-printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "not a version <n>.<n>.<n>: '$v' (usage: make release version=<n>.<n>.<n> work_item=<n>)"
+# `scripts/release-version.sh` holds the version: the release workflow runs the same check.
+why=$(sh "$here/release-version.sh" "$v" 2>&1) || die "$why (usage: make release version=<n>.<n>.<n> work_item=<n>)"
 limit=${RELEASE_PUBLISH_WAIT_SECONDS:-1800}
 poll=${RELEASE_CI_POLL_SECONDS:-15}
 # `scripts/release-ci-check.sh` holds that the poll is at least 1, before any wait of this script.
@@ -82,7 +110,6 @@ for n in "$limit" "$poll"; do
     ''|*[!0-9]*) die "RELEASE_PUBLISH_WAIT_SECONDS and RELEASE_CI_POLL_SECONDS are whole numbers of seconds (got '$n')" ;;
   esac
 done
-[ "$v" != 0.0.0 ] || die "0.0.0 is the version of no release: it cannot be released"
 case $work_item in
   ''|*[!0-9]*) die "work_item is the number of the release's work item on the board, and it is '$work_item' (usage: make release version=<n>.<n>.<n> work_item=<n>)" ;;
 esac
@@ -90,6 +117,10 @@ for f in go.mod CHANGELOG.md "$version_file" "$plugin_json" "$committed"; do
   [ -f "$f" ] || die "run this from the repository's root: there is no $f here"
 done
 git rev-parse --git-dir >/dev/null 2>&1 || die "this is no git repository"
+repo=$(origin_repo)
+[ -n "$repo" ] || refuse "origin's address names no GitHub repository (git config remote.origin.url): a release reads the runs and the release there"
+GH_REPO=$repo
+export GH_REPO
 
 [ -z "$(git status --porcelain --untracked-files=normal)" ] || refuse "the tree is not clean (git status shows changed or untracked files): commit them or take them away first"
 branch=$(git branch --show-current)
@@ -106,7 +137,8 @@ fi
 if git rev-parse --quiet --verify "refs/tags/v$v" >/dev/null; then
   refuse "the tag v$v is there already: a release tag is never changed, so the next release is the next version"
 fi
-grep -q "^## \[$v\]" CHANGELOG.md || refuse "CHANGELOG.md has no section '## [$v]': write the release's section first"
+# The heading's own text at the start of a line, and no pattern: in a pattern a dot stands for any character.
+awk -v heading="## [$v]" 'index($0, heading) == 1 { found = 1 } END { exit !found }' CHANGELOG.md || refuse "CHANGELOG.md has no section '## [$v]': write the release's section first"
 start=$(git rev-parse HEAD)
 if [ "$dry_run" = 1 ]; then
   say "DRY_RUN=1: a run that is no dry run reads ci.yml's run on $start here, waits for one in progress, and refuses unless it is green"
@@ -148,23 +180,22 @@ if [ "$dry_run" = 1 ]; then
 fi
 
 # ---- 2. the version, the binaries, the checksums -------------------------------------------------------------
-sed -i.bak -E "s/^([[:space:]]*\"version\":[[:space:]]*)\"[^\"]*\"/\1\"$v\"/" "$plugin_json"
+# A failure from here to the release commit puts the three files back, and says so: `set -e` alone would end
+# the script with no line of its own, and with a tree that the next run refuses.
+sed -i.bak -E "s/^([[:space:]]*\"version\":[[:space:]]*)\"[^\"]*\"/\1\"$v\"/" "$plugin_json" || stop_before_the_commit "the version could not be written into $plugin_json"
 rm -f "$plugin_json.bak"
 manifest=$(sed -nE 's/^[[:space:]]*"version":[[:space:]]*"([^"]*)".*/\1/p' "$plugin_json")
-[ "$manifest" = "$v" ] || die "the version did not go into $plugin_json (it reads '$manifest'): \"version\" must start a line of its own"
-printf '%s\n' "$v" > "$version_file"
-make cross version="$v"
-cp dist/checksums.txt "$committed"
+[ "$manifest" = "$v" ] || stop_before_the_commit "the version did not go into $plugin_json (it reads '$manifest': \"version\" must start a line of its own)"
+printf '%s\n' "$v" > "$version_file" || stop_before_the_commit "the version could not be written into $version_file"
+make cross version="$v" || stop_before_the_commit "the build failed (make cross version=$v)"
+cp dist/checksums.txt "$committed" || stop_before_the_commit "the checksums could not be written into $committed"
 say "2. $version_file and $plugin_json hold $v, and $committed has the four binaries' lines"
 
 # ---- 3. the release commit, and its run ----------------------------------------------------------------------
 if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
   if ! make push message="$work_item: Release $v"; then
-    if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
-      # No commit is made: the three files go back to what the commit holds.
-      git checkout -- "$version_file" "$plugin_json" "$committed"
-      die "STOPPED: make push failed before the release commit, and no tag is made. The version files and the checksums are as they were. Mend what failed, and run the same command again"
-    fi
+    # A tree that is not clean: no commit is made. `make push` can have staged the files before it failed.
+    [ -z "$(git status --porcelain --untracked-files=normal)" ] || stop_before_the_commit "make push failed"
     die "STOPPED: the release commit is made and is not on origin, and no tag is made. Push it with git push, and run the same command again"
   fi
   say "3. the release commit is pushed"
@@ -179,20 +210,40 @@ say "3. ci.yml is green on the release commit $release_commit"
 # ---- 4. the tag ----------------------------------------------------------------------------------------------
 git tag -a "v$v" -m "v$v" "$release_commit"
 if ! git push origin "v$v"; then
-  # The tag is here and not on origin: it goes away here, so that the same command can run again.
-  git tag -d "v$v" >/dev/null
-  die "STOPPED: the tag v$v could not be pushed, and it is taken away here: origin has no tag, and nothing is published. Run the same command again"
+  # The push failed, or its answer was lost: origin says which. An annotated tag has a second line on origin,
+  # with `^{}` at its name's end, which names the tag's commit.
+  if on_origin=$(git ls-remote origin "refs/tags/v$v" "refs/tags/v$v^{}" 2>/dev/null); then
+    tag_commit=$(printf '%s\n' "$on_origin" | awk 'index($2, "^{}") { print $1 }')
+    [ -n "$tag_commit" ] || tag_commit=$(printf '%s\n' "$on_origin" | awk 'NR == 1 { print $1 }')
+  else
+    tag_commit=unknown
+  fi
+  case $tag_commit in
+    "$release_commit")
+      say "4. the push of the tag v$v gave an error, and origin has the tag on the release commit: the release goes on" ;;
+    unknown)
+      git tag -d "v$v" >/dev/null
+      die "STOPPED: the tag v$v could not be pushed, and origin does not answer: the tag's state on origin is not known, and the tag is taken away here. Look with git ls-remote origin refs/tags/v$v. When origin has no such tag, run the same command again. When origin has it, release.yml runs for it: look at that run" ;;
+    '')
+      # The tag is here and not on origin: it goes away here, so that the same command can run again.
+      git tag -d "v$v" >/dev/null
+      die "STOPPED: the tag v$v could not be pushed, and it is taken away here: origin has no tag, and nothing is published. Run the same command again" ;;
+    *)
+      git tag -d "v$v" >/dev/null
+      die "STOPPED: the tag v$v could not be pushed: origin has a tag v$v on the commit $tag_commit, and the release commit is $release_commit. This run did not make that tag, and the tag is taken away here. A release tag is never changed: the next try is the next version" ;;
+  esac
 fi
 say "4. the tag v$v is pushed: release.yml builds the binaries again, holds them to $committed, and publishes"
 
 # ---- 5. the release is published -----------------------------------------------------------------------------
-failed="STOPPED: the tag v$v is pushed and release.yml failed: nothing is published, and the marketplace is not moved, so members stay where they were. The tag stays. The next try is the next version"
+failed="STOPPED: the tag v$v is pushed and release.yml failed: nothing is published, and the marketplace is not moved, so members stay where they were. The tag stays. The next try is the next version. A draft of v$v can stay on GitHub when the run's runner was lost: look at the releases of $repo, and delete a draft there"
 waited=0
 while :; do
   # A published release answers by its tag: a draft does not. `false 5` is published, with its five files.
-  state=$(gh api "repos/{owner}/{repo}/releases/tags/v$v" --jq '[(.draft | tostring), (.assets | length | tostring)] | join(" ")' 2>/dev/null) || state=
+  state=$(gh api "repos/$repo/releases/tags/v$v" --jq '[(.draft | tostring), (.assets | length | tostring)] | join(" ")' 2>/dev/null) || state=
   [ "$state" != "false 5" ] || break
-  run=$(gh run list --workflow release.yml --commit "$release_commit" --limit 20 --json databaseId,status,conclusion \
+  # Only a run that the push of the tag started: a rehearsal by hand on the same commit is no run of the tag.
+  run=$(gh run list --repo "$repo" --workflow release.yml --event push --commit "$release_commit" --limit 20 --json databaseId,status,conclusion \
     --jq 'sort_by(.databaseId) | last | select(. != null) | [.status, (if (.conclusion // "") == "" then "-" else .conclusion end)] | join(" ")' 2>/dev/null) || run=
   case $run in
     "completed success") ;;

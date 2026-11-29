@@ -1,0 +1,20 @@
+#!/bin/sh
+# usage: scripts/release-version.sh <value>
+#
+# Holds that a value is the version of a release: <n>.<n>.<n>, and not 0.0.0. `scripts/release.sh` runs it for
+# the version it is given, and the release workflow runs it for the version of its tag or of its input. So one
+# check holds both, and a test runs it.
+#
+# The first look is at the whole value: grep reads a line at a time, and a value of two lines whose one line is
+# a version is no version.
+#
+# It prints nothing and exits 0, or it prints one line on stderr, with the value on that line only when the
+# value is one line of digits and dots, and exits 1. POSIX sh.
+set -eu
+
+v=${1:-}
+case $v in
+  ''|*[!0-9.]*) echo "not a version <n>.<n>.<n>: it is empty, or it has a character that no version has" >&2; exit 1 ;;
+esac
+printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not a version <n>.<n>.<n>: '$v'" >&2; exit 1; }
+[ "$v" != 0.0.0 ] || { echo "0.0.0 is the version of no release: it cannot be released" >&2; exit 1; }

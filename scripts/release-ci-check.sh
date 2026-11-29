@@ -22,11 +22,33 @@
 # appear, 120), RELEASE_CI_WAIT_SECONDS (how long to wait for a run to end, 1800) and RELEASE_CI_POLL_SECONDS
 # (15, at least 1: both waits are counted in polls).
 #
+# The repository is the one that origin's address names, and each call of `gh` gets that name: a GH_REPO of the
+# caller's environment does not count. In the release workflow, origin is the workflow's own repository.
+#
 # Every line it prints begins `release-ci: `. POSIX sh.
 set -eu
 
 say() { printf 'release-ci: %s\n' "$1"; }
 die() { printf 'release-ci: %s\n' "$1" >&2; exit 1; }
+
+# origin_repo prints the GitHub repository that origin's address names, `<owner>/<name>`, or nothing. It reads
+# the address as the clone's configuration has it. Each call of `gh` gets that name: `gh` by itself takes a
+# repository from GH_REPO of the caller's environment, or from any remote of the clone.
+origin_repo() {
+  url=$(git config --get remote.origin.url 2>/dev/null) || return 0
+  case $url in
+    git@github.com:*) url=${url#git@github.com:} ;;
+    https://github.com/*) url=${url#https://github.com/} ;;
+    ssh://git@github.com/*) url=${url#ssh://git@github.com/} ;;
+    *) return 0 ;;
+  esac
+  url=${url%/}
+  url=${url%.git}
+  case $url in
+    ''|/*|*/|*/*/*|*[!A-Za-z0-9._/-]*) return 0 ;;
+    */*) printf '%s' "$url" ;;
+  esac
+}
 
 workflow=ci.yml
 sha=${1:-}
@@ -46,10 +68,14 @@ for n in "$appear" "$limit" "$poll"; do
 done
 [ "$poll" -ge 1 ] || die "RELEASE_CI_POLL_SECONDS is at least 1: the waits are counted in polls"
 command -v gh >/dev/null 2>&1 || die "gh is not on PATH: a release reads $workflow's run with it, logged in"
+repo=$(origin_repo)
+[ -n "$repo" ] || die "origin's address names no GitHub repository (git config remote.origin.url): the runs of $workflow are read there"
+GH_REPO=$repo
+export GH_REPO
 
 # The newest run of the workflow on the commit as one line, "<id> <status> <conclusion> <url>", or nothing.
 lookup() {
-  gh run list --workflow "$workflow" --commit "$sha" --limit 20 \
+  gh run list --repo "$repo" --workflow "$workflow" --commit "$sha" --limit 20 \
     --json databaseId,status,conclusion,url \
     --jq 'sort_by(.databaseId) | last | select(. != null) | [(.databaseId | tostring), .status, (if (.conclusion // "") == "" then "-" else .conclusion end), .url] | join(" ")'
 }
