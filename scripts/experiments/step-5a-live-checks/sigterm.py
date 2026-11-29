@@ -14,8 +14,11 @@ machine: `/bin/sh`, and `/bin/dash` where it is another program. The workers run
 what makes the fault show.
 
 A run is a fault when the lock or a new file (`.tally.` and six characters) is still there at that moment. A
-run in which curl was not called in 30 seconds is no run. A run whose processes are not gone two minutes after
-the signal is a hang. The driver counts each of the three apart, and ends with 1 when one of them is not 0.
+run in which curl was not called in 30 seconds is no run. A run whose process group is gone at the signal is
+counted apart: no signal went to it, so it is no clean run. A run whose hook does not come back in one minute,
+or whose processes are not gone two minutes after the signal, is a hang. The driver counts each of the four
+apart, and ends with 1 when one of them is not 0. It sends KILL to a group only when the pipe says that a
+process of it is left.
 
 With `trace`, the background shell writes each command it runs to a file, and the driver prints the end of
 that file for each fault. The trace changes the timing: it is how the second fault below was found.
@@ -23,19 +26,20 @@ that file for each fault. The trace changes the timing: it is how the second fau
 It starts no session and fetches nothing.
 
 What it found on macOS (2026-11-29, work item 542), 40 runs for each of 8 workers in each of the two shells,
-with the driver as it is now, at a load average of 10 to 14:
-  - the launcher of commit f32bec4: the lock stayed in 43 of 320 runs with `/bin/sh` and in 44 of 320 with
+with the driver as it is now, at a load average of 13 to 19:
+  - the launcher of commit f32bec4: the lock stayed in 36 of 320 runs with `/bin/sh` and in 45 of 320 with
     `/bin/dash`. The trace: the download's shell ran `tidy` for its EXIT trap, removed the new file, and then
     ran the signal's trap, `exit 1`, before `rmdir` of the lock.
   - the launcher of Step 5a.1 (`trap '' HUP INT TERM` as the first line of `tidy`, and `tidy; exit 1` as the
     signal's trap): 0 of 640 runs, and 0 of 640 with the trace. These clean runs do not prove the second
     change by themselves: the plan's Step 5a.1, line 5, has the reason and the proof.
-Earlier forms of this driver waited five seconds for the lock to go. They gave, for the launcher of f32bec4:
-9 and 14 of 320 runs at a load average of 10 (the first form); 27 of 640 at a load average of 35; 31 of 640 at
-a load average of 27. With the first line of `tidy` and no other change, the first form gave 0 of 480 runs;
-with a trace, the reviewing session's driver (`scripts/review/step-5a/term-to-group.py`) found the lock and
-the new file in 3 of 650 runs: the shell ran the signal's trap after the EXIT trap began and before the first
-line of `tidy`.
+  - no run was a hang, a run with no group at the signal, or a run in which curl was not called.
+Earlier forms of this driver gave, for the launcher of f32bec4: 9 and 14 of 320 runs at a load average of 10
+(the first form, which waited five seconds for the lock to go); 27 of 640 at a load average of 35; 31 of 640
+at a load average of 27; 87 of 640 at a load average of 10 to 14 (the form of Step 5a.2, with the pipe). With
+the first line of `tidy` and no other change, the first form gave 0 of 480 runs; with a trace, the reviewing
+session's driver (`scripts/review/step-5a/term-to-group.py`) found the lock and the new file in 3 of 650 runs:
+the shell ran the signal's trap after the EXIT trap began and before the first line of `tidy`.
 """
 import hashlib, os, select, shutil, signal, subprocess, sys, tempfile, time
 
@@ -67,8 +71,19 @@ def traced(text):
     return text
 
 
+def at_end(pipe, seconds):
+    """Whether the pipe comes to its end in that time: a read that gives nothing. `select` says only that a
+    read does not wait, so the read itself decides."""
+    limit = time.time() + seconds
+    while True:
+        if not select.select([pipe], [], [], max(0, limit - time.time()))[0]:
+            return False
+        if os.read(pipe, 4096) == b"":
+            return True
+
+
 def worker(launcher, shell, runs, name, trace):
-    faults = no_runs = hangs = 0
+    faults = no_runs = hangs = gone = 0
     text = open(launcher).read()
     if trace:
         text = traced(text)
@@ -95,11 +110,18 @@ def worker(launcher, shell, runs, name, trace):
                 os.chmod(tools + "/" + tool, 0o755)
             # Each process of the hook holds the write end of this pipe, and no process writes to it.
             ended, held = os.pipe()
-            hook = subprocess.Popen([shell, script, "hook", "SessionStart"], env={"HOME": home, "PATH": tools}, cwd=home,
-                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    start_new_session=True, pass_fds=(held,))
-            os.close(held)
-            hook.wait()
+            try:
+                hook = subprocess.Popen([shell, script, "hook", "SessionStart"], env={"HOME": home, "PATH": tools}, cwd=home,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        start_new_session=True, pass_fds=(held,))
+            finally:
+                os.close(held)
+            try:
+                hook.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                hangs += 1
+                print("%s run %d: HANG: the hook did not come back in one minute" % (name, run), flush=True)
+                continue
             lock = home + "/.local/state/tally/bin/1.2.3.lock"
             place = home + "/.local/state/tally/bin/1.2.3"
             end = time.time() + 30
@@ -116,9 +138,11 @@ def worker(launcher, shell, runs, name, trace):
             try:
                 os.killpg(hook.pid, signal.SIGTERM)
             except ProcessLookupError:
-                print("%s run %d: no process group at the signal" % (name, run), flush=True)
+                gone += 1
+                print("%s run %d: GONE: no process group at the signal, so no signal went to the download" % (name, run), flush=True)
+                continue
             # The end of the pipe is the end of the last process. Two minutes only catch a hang.
-            if not select.select([ended], [], [], 120)[0]:
+            if not at_end(ended, 120):
                 hangs += 1
                 print("%s run %d: HANG: a process of the hook is left two minutes after the signal" % (name, run), flush=True)
                 continue
@@ -130,16 +154,23 @@ def worker(launcher, shell, runs, name, trace):
                         end_of_trace = f.read()[-1200:]
                 print("%s run %d: FAULT: the new files %s, the lock %s\n%s" % (name, run, new_files(), os.path.isdir(lock), end_of_trace), flush=True)
         finally:
-            # What is left of the download, if a thing is left: the stand-in for curl is a long `sleep`.
-            try:
-                if hook is not None:
+            # What is left of the hook, when the pipe says that a process is left: the stand-in for curl is a
+            # long `sleep`. A group that has ended gets no KILL: its number can be another group's by then.
+            if hook is not None and not at_end(ended, 0):
+                try:
                     os.killpg(hook.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+                except (ProcessLookupError, PermissionError):
+                    pass
+                at_end(ended, 60)
+            if hook is not None:
+                try:
+                    hook.wait(timeout=60)
+                except subprocess.TimeoutExpired:
+                    pass
             if ended is not None:
                 os.close(ended)
             shutil.rmtree(root, ignore_errors=True)
-    print("RESULT %s %d %d %d %d" % (shell, runs, faults, no_runs, hangs), flush=True)
+    print("RESULT %s %d %d %d %d %d" % (shell, runs, faults, no_runs, hangs, gone), flush=True)
 
 
 def main():
@@ -166,21 +197,19 @@ def main():
             broken += 1
         for line in out.splitlines():
             if line.startswith("RESULT "):
-                _, shell, ran, faults, no_runs, hangs = line.split()
-                total = totals.setdefault(shell, [0, 0, 0, 0])
-                total[0] += int(ran)
-                total[1] += int(faults)
-                total[2] += int(no_runs)
-                total[3] += int(hangs)
+                total = totals.setdefault(line.split()[1], [0, 0, 0, 0, 0])
+                for i, count in enumerate(line.split()[2:]):
+                    total[i] += int(count)
             else:
                 print(line)
-    for shell, (ran, faults, no_runs, hangs) in sorted(totals.items()):
-        print("%s: %d runs, a fault in %d%s%s%s" % (shell, ran - no_runs - hangs, faults, ", with the trace" if trace else "",
-                                                   "; %d more were no runs" % no_runs if no_runs else "",
-                                                   "; %d more were hangs" % hangs if hangs else ""))
+    for shell, (ran, faults, no_runs, hangs, gone) in sorted(totals.items()):
+        print("%s: %d runs, a fault in %d%s%s%s%s" % (shell, ran - no_runs - hangs - gone, faults, ", with the trace" if trace else "",
+                                                     "; %d more were no runs" % no_runs if no_runs else "",
+                                                     "; %d more were hangs" % hangs if hangs else "",
+                                                     "; %d more had no group at the signal" % gone if gone else ""))
     if broken:
         print("%d of the %d workers did not end their runs: the counts are not whole" % (broken, len(started)))
-    sys.exit(1 if broken or any(total[1] or total[2] or total[3] for total in totals.values()) else 0)
+    sys.exit(1 if broken or any(any(total[1:]) for total in totals.values()) else 0)
 
 
 if __name__ == "__main__":
