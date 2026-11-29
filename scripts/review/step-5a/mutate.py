@@ -40,6 +40,8 @@ M = [
      [("        trap 'tidy; exit 1' HUP INT TERM\n", "        trap 'tidy; exit 1' TERM\n"),
       ("trap 'tidy' EXIT\ntrap 'tidy; exit 1' HUP INT TERM\n", "trap 'tidy' EXIT\ntrap 'tidy; exit 1' TERM\n"),
       ("  trap '' HUP INT TERM\n", "  trap '' TERM\n")], None),
+    # The review of Step 5a.2.
+    ("tidy does not ignore INT", "  trap '' HUP INT TERM\n", "  trap '' HUP TERM\n"),
     ("a hook looks for the lock before it looks for the binary that came",
      [('    elif [ -f "$target" ] && [ -x "$target" ]; then\n      # Another download ended in this moment: the binary does the hook\'s work.\n      exec "$target" "$@"\n    elif [ -d "$lock" ]; then\n      # Another download runs.\n      printf \'%s\\n\' "$start_line"\n',
        '    elif [ -d "$lock" ]; then\n      # Another download runs.\n      printf \'%s\\n\' "$start_line"\n    elif [ -f "$target" ] && [ -x "$target" ]; then\n      # Another download ended in this moment: the binary does the hook\'s work.\n      exec "$target" "$@"\n')], None),

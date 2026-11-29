@@ -796,8 +796,8 @@ Settled on 2026-11-28 for step 5, with the owner's rulings of that day on work i
 and 3, and the comments on the work item) and the facts of experiment E5:
 
 47. **A release that others can install.** Only this repository changes. A release is the owner's to call:
-    the steps 5a to 5c make one possible and cut none (with Step 5a.1 and Step 5a.2, the corrections of
-    the reviews of Step 5a and Step 5a.1).
+    the steps 5a to 5c make one possible and cut none (with Steps 5a.1, 5a.2 and 5a.3, the corrections
+    of the reviews of Steps 5a, 5a.1 and 5a.2).
     - **What a member gets.** The plugin's files of the last release's commit, and that release's binary
       from this repository's release page. Nothing of what `master` holds since. Brigade's marketplace
       names its plugin by a path on the default branch, and installs took unreleased skills that way
@@ -1908,10 +1908,106 @@ starts").
 - `sigterm.py` counts a run that did not start one time, and no five seconds decide a fault.
 - The two comments of lines 2 and 6 are there.
 
+**Reviewed on 2026-11-29** by Frank's session `reviewer-session-usage-frank`, on commit 87d8a63. Each
+"Done when" line holds, and the launcher has no change. Eight things are to correct, in the tests, the
+driver and one row: Step 5a.3, below. The review:
+
+- `make check` passes and ci is green. The launcher's tests passed three times with the race detector.
+  `git diff 4083a70 87d8a63 -- plugin/bin/tally` is empty.
+- 26 rules of the launcher broken one at a time: the tests caught 25. The three rules of Step 5a.2's
+  lines 2 and 3 are caught now. The one that no test catches is change 1 alone, as before. After the run
+  of all the mutants, no process of a test was left.
+- Two of Frank's sessions read the commit, at Frank's word to use them: `frank-brigade-codex-reviewer`
+  (Codex CLI) and `frank-brigade-agy-neon` (Antigravity CLI on Gemini 4 Neon). Each sent six findings.
+  Both found lines 2, 3, 5, 6 and 7 below. Neon alone found lines 1, 4 and 8.
+- The reviewing session confirmed lines 1 and 2 by its own runs. A `tidy` with `trap '' HUP TERM` passes
+  every test of the launcher. With the three signals ignored in the test's own process, the three signal
+  tests pass in one second with no sign.
+- The reviewing session confirmed lines 3 to 7 by a read. It did not confirm line 8.
+- **A fault of this plan's own text**: Step 5a.2's line 6 asked for a comment that says the background
+  download's shell is sufficient for `tidy`. That is not true for INT, which a shell ignores there.
+  Line 1 below corrects the test and the comment.
+
+### Step 5a.3. The corrections of the review of Step 5a.2 (work item 542)
+
+Tests, one driver and one log row. The launcher does not change. The builder started Step 5b before this
+review, as the plan allowed. The rule of `conventions.md` is that what a review finds is fixed before the
+next step starts. So this step is pushed, with ci green, before the commit of Step 5b.
+
+**Do.**
+
+1. **No test holds INT in `tidy`.** `TestSignalInTheMiddleOfTidy` runs in the background download
+   alone, where a shell ignores INT. A `tidy` whose first line is `trap '' HUP TERM` passes every test.
+   Add a command to that test: a command whose `curl` fails runs `tidy` in the foreground. Run it with
+   the stand-in for `rm` and the stand-in for `rmdir`, for each of the three signals. Give it a bound
+   that catches a hang, because a launcher with that fault can call `tidy` again and again. Correct the
+   comment at that test.
+2. **The signal tests can pass with nothing tested.** A test leaves out a signal that its own process
+   ignores. It says so with `t.Logf`, and a run that passes does not print that. With HUP, INT and TERM
+   ignored, the three signal tests pass and send no signal. A skip is no answer: `make check` runs the
+   tests with no `-v`, so its output does not show a skip. A test never leaves a signal out. One way:
+   when the test's process ignores a signal, the test's program takes that signal with `signal.Notify`
+   before it starts a launcher. A program that it starts then has the signal's default action. If no
+   way gives each launcher the default action, the test fails and says which signal its process
+   ignores. A test also fails when a signal's name is not known.
+3. **The start of a launcher in the tests.**
+   - The end of the group can go to a group that has ended. `ended` closes in a goroutine, later than
+     the end of the last process. Neon saw the KILL two times in a run that passed. The number of a
+     group that has ended can go to another group. Decide in the cleanup function itself, with a read
+     of the pipe there and no goroutine between. Send the KILL only when that read shows that a process
+     still holds the pipe. Say in a comment what small window stays.
+   - When a test fails before it calls the function that `start` gives back, nothing collects the
+     launcher's process and nothing calls `cancel`. Collect and cancel on each path, one time.
+   - `TestHookOnAColdCacheNeverWaits`, `TestColdSessionStartThatFindsADownload` and
+     `TestLauncherInEachShell` go on, or end, while the download of their `hook SessionStart` can still
+     run. `l.ended` is the last start's alone. Keep the channel of that start, and wait for its end
+     before the next start and before the test's end.
+4. **`TestSignalInADownloadLeavesNothing` has a stand-in for `curl` that is a shell loop.** With INT, bash
+   can go on with the loop when its `sleep 1` ended by itself in that moment. The test then fails at its
+   minute. Read in the script, not measured. Use `exec sleep 3600` there also, and call `untilEnded`
+   after the wait.
+5. **`sigterm.py`.** A group that is gone at the signal counts as a clean run: count it apart. The
+   driver sends KILL to the group after it knows that the group has ended: send it only when the group
+   has not ended. `select` says that the pipe can be read, not that it is at its end: read until the
+   read gives nothing. The first wait for the hook has no bound: give it one, and count a hang. Close
+   the held end of the pipe also when the start of the hook fails.
+6. **Three older waits decide when a test looks for an absence** (lines 716, 745 and 787, from Step 5a;
+   point 44). At line 716, wait with `untilEnded` for the end of the hook and of what it started. At
+   lines 745 and 787, wait for a mark that says that the second command is in its wait for the lock.
+   The held stand-in for `curl` calls `sleep` also, so the mark names its caller. Without it, in
+   `TestTwoCommandsAtOnceFetchOneTime`, a second command that starts late finds the binary, and the test
+   passes with no two commands at one time.
+7. **Row T-52.** "The end stops the group only while a process of it is left" is not true before
+   line 3. The row does not say that a run that passes does not show an ignored signal. It does not say
+   that INT in `tidy` had no test. Correct the row in its place, and say at its end what changed.
+8. **`TestMakeDevOnAndDevOff` and a path with a symbolic link.** Neon's report: the test fails when the
+   tree is under `/tmp` on macOS. The test has the path as it was given, and `make dev-on` writes the
+   path with no link. Older than this step, and not confirmed here. Confirm it. Then compare the two
+   paths with their links resolved.
+
+**Done when** each line below holds.
+
+- `make check` passes, and ci is green.
+- A launcher whose `tidy` has `trap '' HUP TERM` fails a test.
+- With HUP, INT and TERM ignored in the test's process, the signal tests send each signal and pass, and
+  the launcher of f32bec4 fails them. Or they fail and name the signal. With INT alone ignored, the
+  same. In no case does a run pass with a signal left out.
+- By a read of the tests: the cleanup decides with its own read of the pipe; each path collects the
+  launcher's process and calls `cancel` one time; the three tests of line 3 wait for the download's end.
+- With the launcher's line 172 broken, a run of the tests fails and leaves no process of a test, as in
+  Step 5a.2.
+- `TestSignalInADownloadLeavesNothing` has no stand-in that is a shell loop.
+- The three waits of line 6 are gone, and the mark names its caller.
+- `sigterm.py` counts a group that is gone apart, and sends no KILL to a group that has ended.
+- Row T-52 has no statement that the tree does not support, and has the two facts of line 7.
+- Line 8: the test passes in a copy of the tree under `/tmp` on macOS, or the landing comment says why
+  the report does not hold.
+
 ### Step 5b. The release's build, script and workflow (work item 542)
 
 Not before Step 5a.2 is pushed with ci green. It does not wait for the review of Step 5a.2, because
-that step changes no line of the launcher. It starts at Frank's own word, as each step does. No release
+that step changes no line of the launcher. The review of Step 5a.2 came after this step's start: Step
+5a.3, its corrections, is pushed before this step's commit. It starts at Frank's own word, as each step does. No release
 is cut in this step, and no tag is pushed.
 
 **Do.** Of point 47: "The binaries", "The release's steps" but its line 6 and `make release-pin`, "A
