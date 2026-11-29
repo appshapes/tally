@@ -12,8 +12,8 @@
 # When it cannot go on, a hook prints nothing and exits 0, always: a hook never fails a turn. A command prints
 # one line on stderr that begins `tally: ` and exits 1.
 #
-# The one request it makes is for one file of this repository's release, one time for each version. It sends no
-# fact of the member or of a session.
+# It makes one request for one file of this repository's release, for each version, and one more only after a
+# fetch that did not put the binary in its place. It sends no fact of the member or of a session.
 set -u
 
 hook=0
@@ -119,8 +119,13 @@ take() {
   return 1
 }
 
-# tidy removes what a download left: its new file, and the lock when this process holds it.
+# tidy removes what a download left: its new file, and the lock when this process holds it. From its first
+# line on, the shell ignores the three signals. So a signal that comes in the middle of `tidy` cannot end the
+# shell before the lock is given back, and cannot start `tidy` a second time: a lock that stays stops every
+# download for ten minutes. A program keeps what its shell ignores: so the line after the command's last
+# `tidy`, `trap -`, puts the signals back before the binary runs.
 tidy() {
+  trap '' HUP INT TERM
   [ -n "$tmp" ] && rm -f "$tmp"
   tmp=
   [ "$held" = 1 ] && rmdir "$lock" 2>/dev/null
@@ -161,7 +166,8 @@ if [ "$hook" = 1 ]; then
       # Code does not wait for it. The download gives the lock back at its end.
       (
         trap 'tidy' EXIT
-        trap 'exit 1' HUP INT TERM
+        # The signal's trap calls `tidy` by itself: see the command's two traps below.
+        trap 'tidy; exit 1' HUP INT TERM
         fetch
       ) </dev/null >/dev/null 2>&1 &
       printf '%s\n' "$start_line"
@@ -182,8 +188,11 @@ why=$(ready)
 ready >/dev/null
 umask 077
 mkdir -p "$state/bin" 2>/dev/null || stop "cannot make the directory for the binary of the release"
+# A signal's trap calls `tidy` by itself, here and in the background download. A shell can run that trap after
+# the EXIT trap began and before the first line of `tidy`: an `exit 1` alone then ends the shell with the new
+# file and the lock in their places.
 trap 'tidy' EXIT
-trap 'exit 1' HUP INT TERM
+trap 'tidy; exit 1' HUP INT TERM
 waited=0
 while :; do
   if [ -f "$target" ] && [ -x "$target" ]; then break; fi
