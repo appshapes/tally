@@ -796,8 +796,8 @@ Settled on 2026-11-28 for step 5, with the owner's rulings of that day on work i
 and 3, and the comments on the work item) and the facts of experiment E5:
 
 47. **A release that others can install.** Only this repository changes. A release is the owner's to call:
-    the steps 5a to 5c make one possible and cut none (with Step 5a.1, the corrections of the review of
-    Step 5a).
+    the steps 5a to 5c make one possible and cut none (with Step 5a.1 and Step 5a.2, the corrections of
+    the reviews of Step 5a and Step 5a.1).
     - **What a member gets.** The plugin's files of the last release's commit, and that release's binary
       from this repository's release page. Nothing of what `master` holds since. Brigade's marketplace
       names its plugin by a path on the default branch, and installs took unreleased skills that way
@@ -901,6 +901,11 @@ and 3, and the comments on the work item) and the facts of experiment E5:
            trap_list[15]`, when a signal comes in the moment before `tidy` ignores it. The agent review
            of this text saw it in a loop of its own, 55 times in 301 signals, and not in the launcher.
            In the background download, stderr is `/dev/null`.
+         - **INT does not stop the background download.** A shell ignores INT in a background
+           command, and its `curl` keeps that. So Ctrl-C in the session's terminal leaves the download
+           to run to its end, and the download's trap for INT never runs. Measured on 2026-11-29 with a
+           background shell that has the launcher's traps, in bash 3.2, dash on macOS and on Debian,
+           and busybox. HUP and TERM run the trap.
          - **Two calls that find one old lock in the same moment** can both take it: the second removes
            the lock that the first has just made, and then the first's new file. What follows for the
            first depends on the moment. When its `curl` had already made the file, the first finds no
@@ -1828,9 +1833,86 @@ fails with change 2 alone; and both pass with the corrected launcher.
 their comments, and nothing more. The commit keeps the builder's driver and its numbers, under
 `scripts/experiments/step-5a-live-checks/`.
 
+**Reviewed on 2026-11-29** by Frank's session `reviewer-session-usage-frank`, on commit 4083a70. Each
+"Done when" line holds, and the launcher is correct as line 5 asks. The tests, one driver and the log row
+have six things to correct: Step 5a.2, below. The review, with `scripts/review/step-5a/`:
+
+- `git diff f32bec4 -- plugin/bin/tally` shows the first comment, the line in `tidy`, the two trap lines
+  and their comments, and nothing more. `make check` passes, and ci is green on the commit (Ubuntu, where
+  `/bin/sh` is dash). shellcheck 0.9.0 and the local one pass.
+- The launcher's tests passed five times in a row. In a Debian container and an Alpine container the
+  launcher did the cases of `linux.sh` as before. `signal-in-tidy.sh` leaves nothing in `/bin/sh` and
+  `/bin/dash` on macOS, and its `rmdir` form counts one call.
+- 23 rules of the launcher broken one at a time, with `mutate.py`: the tests caught 22. The four that no
+  test held at the review of Step 5a are held now. The launcher of f32bec4 and change 2 alone each fail
+  `TestSignalInTheMiddleOfTidy`. The one that no test catches is change 1 alone, as line 5 says.
+- The reviewing session accepts the builder's five additions (its message's a to e).
+  `TestBinaryAfterADownloadGetsTheSignals` holds a line that no test held: `trap - EXIT` alone fails it.
+  The pipe as file 3 is a wait with no clock. `group-term.py` shows the cause that row T-49 did not
+  find: a signal to a process group does not come to each process at one moment (macOS).
+- This review broke three rules more, and no test catches them: Step 5a.2's lines 2 and 3.
+- An agent read the 381 lines that the commit adds to the tests, the two drivers and row T-50. Its six
+  findings are Step 5a.2's six lines. The reviewing session confirmed lines 1 to 3 by its own runs, and
+  lines 4 and 5 by a read. Line 6 rests on the agent's own run: 15 runs of the two tests with the
+  launcher of f32bec4, one failure.
+- **A fact that the review found**, now in point 47's line 9: a shell ignores INT in a background
+  command, so INT does not stop the background download.
+- Not checked: the signal tests with busybox, but for the agent review of row T-49; a real download.
+
+### Step 5a.2. The corrections of the review of Step 5a.1 (work item 542)
+
+Tests, one driver and one log row. The launcher does not change. Step 5b does not start before this step
+is pushed with ci green (the rule of `conventions.md`: "What a review finds is fixed before the next step
+starts").
+
+**Do.**
+
+1. **A test that fails leaves processes.** `TestSignalInABackgroundDownloadLeavesNothing` and
+   `TestSignalInTheMiddleOfTidy` call `l.run` first and `l.stopAtTheEnd()` after it. When `l.run` fails,
+   nothing ends the group. In the first test the download's shell and `sleep 3600` then stay for one
+   hour: this review's own run of the mutants left such a pair. Register the end of the group before the
+   wait, in the start of the launcher, for each test that starts one.
+2. **No test sends HUP or INT to a download or to `tidy`.** Those tests and their stand-ins send TERM.
+   A launcher whose `tidy` ignores TERM alone, and one whose two signal traps are for TERM alone, pass
+   every test. The tests of Step 5a had the same gap. Run the command's signal test for each of HUP, INT
+   and TERM. Run the two tests of the background download for HUP and TERM: a shell ignores INT in a
+   background command, so the download's trap for INT never runs (measured on 2026-11-29 in bash 3.2,
+   dash on macOS and on Debian, and busybox). A comment says "as Ctrl-C does" of a signal that goes to
+   the shell first, but Ctrl-C sends INT to the group. Correct that comment.
+3. **`TestBinaryThatComesInTheMoment`, the hook's part, does not hold the order of the two looks.** Its
+   stand-in for `mkdir` makes no lock. A launcher that looks for the lock before it looks for the binary
+   passes every test. Change the stand-in: it makes the lock with the real `mkdir`, as the other download
+   that holds it, and then fails. Make the test hold that the lock stays.
+4. **Row T-50.** It has two cells: add State, Model and Commit. "each in `/bin/sh` and `/bin/dash`" is
+   not true for the tests of lines 2 and 3, which run `/bin/sh` alone: correct the words, or run them in
+   each shell. Its numbers for the launcher of f32bec4 do not agree with `sigterm.py`'s own text. "33 of
+   320 runs with dash" has no driver and no record in the commit: add the record or take the number out.
+   "Not checked here: Linux" and the agent review's "Linux, in a container" do not agree.
+5. **`sigterm.py`.** After "NO RUN" the run goes on and can count as a fault also: add the `continue`.
+   Five seconds decide a fault, under the load that the driver makes on purpose, so a slow and correct
+   end counts as a fault. Wait for the end of the group, with a bound that only catches a hang.
+6. **One comment.** The two tests that send the signal to the shell first no longer show line 5's fault
+   by themselves. `TestSignalInTheMiddleOfTidy` holds it, in the background download's shell. That is
+   sufficient, because the command and the download share `tidy`. Add one comment at that test that
+   says so.
+
+**Done when** each line below holds.
+
+- `make check` passes, and ci is green.
+- With the launcher's line 172 broken (the background download keeps the hook's streams), a run of the
+  tests fails and leaves no process of a test.
+- Each of these launchers fails a test: one whose `tidy` ignores TERM alone; one whose signal traps are
+  for TERM alone; one that looks for the lock before it looks for the binary that came.
+- The test of line 3 holds that the lock stays.
+- Row T-50 has its five cells, and no statement that the tree does not support.
+- `sigterm.py` counts a run that did not start one time, and no five seconds decide a fault.
+- The two comments of lines 2 and 6 are there.
+
 ### Step 5b. The release's build, script and workflow (work item 542)
 
-Not before Step 5a.1 is reviewed. No release is cut in this step, and no tag is pushed.
+Not before Step 5a.2 is pushed with ci green. It does not wait for the review of Step 5a.2, because
+that step changes no line of the launcher. It starts at Frank's own word, as each step does. No release
+is cut in this step, and no tag is pushed.
 
 **Do.** Of point 47: "The binaries", "The release's steps" but its line 6 and `make release-pin`, "A
 release that stopped", "The release workflow" and "`make checksums-check`" but its last line, which is the
@@ -1843,6 +1925,21 @@ the refusals; leave out the other packages, goreleaser, the release notes and th
 `0.0.0`: it would fail at the first release's commit. It holds it equal to `plugin/bin/VERSION` from this
 step on (the builder's note j of Step 5a).
 Brigade's workflow has no start by hand: that part is point 47's alone.
+
+Asked and answered on 2026-11-29, before the build:
+
+- **Line 6 in this step.** `scripts/release.sh` has no line 6 yet. So a run that is no dry run refuses
+  in line 1, with one line that says so: the marketplace's step is not built (Step 5c), and no release
+  is cut before it. A release tag can be neither changed nor deleted, and a release with no marketplace
+  step has no way on, because `make release-pin` is Step 5c's also. The dry run prints line 6 as text.
+  This refusal is one of line 1's refusals in "Done when". Step 5c takes it out.
+- **The order of the push.** A workflow starts by hand only when its file is on the default branch. So
+  `release.yml` goes to `master` with this step's commit, and the rehearsal runs after that push, on
+  the scratch branch `rehearsal/542-step-5b`, which gets no pull request and is removed afterwards. A
+  fault that the rehearsal finds is corrected in a second commit, and the landing comment says so.
+- **The workflow's permissions.** No secret. The job that builds and checks has `contents: read` and
+  `actions: read`. Only the job that publishes has `contents: write`, and it does not run when the
+  workflow is started by hand. So a rehearsal holds no token that can write.
 
 **Done when** each line below holds; a line that is no test has its output in the landing comment.
 
@@ -1876,7 +1973,8 @@ token or a permission that the workflow's own token does not have.
 Not before Step 5b is reviewed.
 
 **Do.** Of point 47: "The marketplace file", line 6 of "The release's steps" with `make release-pin`, and
-the last line of "`make checksums-check`", which is the marketplace's. In the README, a section "Install"
+the last line of "`make checksums-check`", which is the marketplace's. Take out the refusal that Step 5b
+put into line 1 of `scripts/release.sh` for the marketplace's step. In the README, a section "Install"
 for a member: the two commands, and that a new session is started after them; that a member who is asked
 to allow `tally` commands can allow them all; what the launcher fetches and from where, and that the first
 session after an install or an update fetches it at its start and counts from its first prompt; that it
