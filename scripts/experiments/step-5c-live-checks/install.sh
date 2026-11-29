@@ -17,6 +17,7 @@
 #      stops the driver.
 #   3. It prints the commit that Claude Code recorded for the install. It holds that the install has the
 #      files of the commit's `plugin` directory and no file more, and that each is the commit's, byte for byte.
+#      A directory with no file in it is a fault also, but for `.in_use`, which Claude Code makes for itself.
 #   4. With a home directory of its own, it runs the installed launcher: `version`, and each hook. At the
 #      version 0.0.0, `version` prints the line of a plugin that is not released, which shows that the
 #      launcher came to its look at the version; and each hook exits 0, prints nothing and writes nothing.
@@ -122,9 +123,16 @@ while read -r file; do
   cmp -s "$scratch/one-file" "$installed/$file" || fail "$file of the install is not the file of the commit"
   echo "3. the same as the commit's: $file"
 done < "$scratch/of-the-commit"
-(cd "$installed" && find . -mindepth 1 -type d -empty) > "$scratch/empty-directories" || fail "cannot list the directories of the install"
+# Claude Code 2.1.332 makes one directory of its own in the install, `.in_use`, with no file in it: the first
+# run of this driver's corrected form found it. It is no file of the plugin. Each other directory with no file
+# in it is a fault.
+(cd "$installed" && find . -mindepth 1 -type d -empty) > "$scratch/empty-directories.raw" || fail "cannot list the directories of the install"
+grep -Fxv ./.in_use "$scratch/empty-directories.raw" > "$scratch/empty-directories" || true
 [ ! -s "$scratch/empty-directories" ] || fail "the install has a directory with no file in it: $(head -n 1 "$scratch/empty-directories")"
-echo "3. the install has these $(wc -l < "$scratch/of-the-commit" | tr -d ' ') files, no file more, and no directory with no file in it"
+if grep -Fxq ./.in_use "$scratch/empty-directories.raw"; then
+  echo "3. the install has one directory more, with no file in it: .in_use, which is Claude Code's own"
+fi
+echo "3. the install has these $(wc -l < "$scratch/of-the-commit" | tr -d ' ') files and no file more"
 [ -x "$installed/bin/tally" ] || fail "the installed launcher cannot be run"
 
 home=$scratch/home
