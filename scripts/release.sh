@@ -153,22 +153,41 @@ fi
 
 # ---- with DRY_RUN=1: line 2 in a copy of the tree, and lines 3 to 6 as text ----------------------------------
 if [ "$dry_run" = 1 ]; then
-  copy=$(mktemp -d "${TMPDIR:-/tmp}/tally-release-dry-run.XXXXXX") || die "cannot make a directory for the copy of the tree"
-  # The copy is a directory that mktemp made, and this run removes it at its end.
-  trap 'rm -rf "$copy"' EXIT
+  work=$(mktemp -d "${TMPDIR:-/tmp}/tally-release-dry-run.XXXXXX") || die "cannot make a directory for the copy of the tree"
+  # The directory is one that mktemp made, and this run removes it at its end.
+  trap 'rm -rf "$work"' EXIT
   # dash does not run its EXIT trap when a signal ends it: so a signal ends this shell by `exit`.
   trap 'exit 1' HUP INT TERM
-  # The tree as it is: the tracked files, and the untracked ones that git does not ignore.
-  git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - | tar -xf - -C "$copy" || die "cannot copy the tree"
-  # One chain of `&&`: `set -e` does not hold inside a subshell that is the left side of `||`, and a `cd` that
-  # failed would else write the version into the tree itself.
+  copy=$work/tree
+  mkdir "$copy" || die "DRY_RUN=1: cannot make a directory for the copy of the tree"
+  # The tree as it is: the tracked files, and the untracked ones that git does not ignore, each only when the
+  # tree has it. A tracked file that is gone from the tree is still in git's list, and tar fails on it.
+  # Each part of the copy is a command of its own: a pipe hides the failure of its left side.
+  git ls-files -z --cached --others --exclude-standard > "$work/listed" || die "DRY_RUN=1: cannot list the files of the tree"
+  # shellcheck disable=SC2016
+  xargs -0 sh -c 'for f; do if [ -e "$f" ] || [ -L "$f" ]; then printf "%s\0" "$f"; fi; done' sh < "$work/listed" > "$work/files" || die "DRY_RUN=1: cannot list the files of the tree"
+  tar --null -T "$work/files" -cf "$work/tree.tar" 2>/dev/null || die "DRY_RUN=1: cannot copy the tree"
+  tar -xf "$work/tree.tar" -C "$copy" 2>/dev/null || die "DRY_RUN=1: cannot copy the tree"
+  # Each line of the subshell ends it by itself: `set -e` does not hold inside a subshell that is the left
+  # side of `||`, and a `cd` that failed would else write the version into the tree itself. 3 is a version that
+  # did not go into plugin.json: a run that is no dry run stops there also.
+  in_copy=0
   (
-    cd "$copy" &&
-      sed -i.bak -E "s/^([[:space:]]*\"version\":[[:space:]]*)\"[^\"]*\"/\1\"$v\"/" "$plugin_json" &&
-      rm -f "$plugin_json.bak" &&
-      printf '%s\n' "$v" > "$version_file" &&
-      make cross version="$v" >/dev/null
-  ) || die "DRY_RUN=1: line 2 failed in the copy of the tree"
+    cd "$copy" || exit 1
+    sed -i.bak -E "s/^([[:space:]]*\"version\":[[:space:]]*)\"[^\"]*\"/\1\"$v\"/" "$plugin_json" || exit 1
+    rm -f "$plugin_json.bak"
+    [ "$(sed -nE 's/^[[:space:]]*"version":[[:space:]]*"([^"]*)".*/\1/p' "$plugin_json")" = "$v" ] || exit 3
+    printf '%s\n' "$v" > "$version_file" || exit 1
+    make cross version="$v" >/dev/null || exit 1
+  ) || in_copy=$?
+  case $in_copy in
+    0) ;;
+    3)
+      # The version that the file holds, wherever it stands in the file.
+      holds=$(sed -nE 's/.*"version":[[:space:]]*"([^"]*)".*/\1/p' "$copy/$plugin_json" | head -n 1)
+      die "DRY_RUN=1: the version $v did not go into $plugin_json in the copy of the tree: the file holds the version '$holds'. \"version\" must start a line of its own. A run that is no dry run stops here also" ;;
+    *) die "DRY_RUN=1: line 2 failed in the copy of the tree" ;;
+  esac
   say "DRY_RUN=1: 2. the version $v in $version_file and $plugin_json, the four binaries, and these lines for $committed:"
   cat "$copy/dist/checksums.txt"
   say "DRY_RUN=1: 3. make push message=\"$work_item: Release $v\", and a wait for a green run of ci.yml on that commit"

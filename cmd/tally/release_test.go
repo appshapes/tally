@@ -39,7 +39,10 @@ type scratch struct {
 // each call down. `gh run list --workflow ci.yml --commit <sha>` prints the
 // file `ci-<sha>`, or `ci` when there is none. `gh run list --workflow
 // release.yml --event push` prints `release-run`, and without that event
-// `release-run-by-hand`. `gh api` prints `api`. Each line of `calls` begins
+// `release-run-by-hand`. `gh api` answers from the file `api`, one line for
+// each call: a line `false <n>` is a published release with n files, and
+// for any other line, and with no file, the call fails, as GitHub's does
+// for a tag with no published release. Each line of `calls` begins
 // with the GH_REPO that the call had. The stand-in knows each call that the
 // scripts make: the repository, the workflow, the event, the whole sha of
 // HEAD as the commit, and the address of the release. Any other call writes
@@ -95,7 +98,19 @@ case "$1 $2" in
   "api "*)
     [ $# -eq 4 ] && [ "$3" = --jq ] || unknown "the arguments of gh api"
     printf '%s\n' "$2" | grep -Eq '^repos/example/tally/releases/tags/v[0-9]+\.[0-9]+\.[0-9]+$' || unknown "an address that the stand-in does not know ($2)"
-    answer api ;;
+    # The file ` + "`api`" + ` has one line for each call, and its last line stays. GitHub answers this address for
+    # a published release only: for a tag with no release, and for a draft, the call fails. So only a line
+    # that begins with "false", which is the release's "draft", is an answer.
+    [ -e "$GH_ANSWERS/api" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
+    line=$(head -n 1 "$GH_ANSWERS/api")
+    if [ "$(wc -l < "$GH_ANSWERS/api")" -gt 1 ]; then
+      tail -n +2 "$GH_ANSWERS/api" > "$GH_ANSWERS/api.rest" && mv "$GH_ANSWERS/api.rest" "$GH_ANSWERS/api"
+    fi
+    case $line in
+      "false "*) printf '%s\n' "$line"; exit 0 ;;
+    esac
+    echo "gh: Not Found (HTTP 404)" >&2
+    exit 1 ;;
 esac
 unknown "a call that the stand-in does not know"
 `
@@ -168,6 +183,29 @@ fi
 exec "$REAL_GIT" "$@"
 `
 
+// standInTar fails one of the two calls of the dry run's copy, by a file of
+// `$GH_ANSWERS`, and is the real tar else. `tar-create-fails`: the call
+// that makes the archive leaves an archive of no file, and fails.
+// `tar-extract-fails`: the call that reads the archive fails. So a script
+// that goes on after one of the two does not stop at the other.
+const standInTar = `#!/bin/sh
+archive=
+prev=
+for a in "$@"; do
+  [ "$prev" = -cf ] && archive=$a
+  [ "$prev" = -xf ] && extract=1
+  prev=$a
+done
+if [ -n "$archive" ] && [ -e "$GH_ANSWERS/tar-create-fails" ]; then
+  "$REAL_TAR" -cf "$archive" -T /dev/null
+  exit 1
+fi
+if [ -n "${extract:-}" ] && [ -e "$GH_ANSWERS/tar-extract-fails" ]; then
+  exit 1
+fi
+exec "$REAL_TAR" "$@"
+`
+
 // originAddress is the address of the scratch repository's origin as its
 // configuration has it: a GitHub repository's. git goes to the bare
 // repository beside it in its place (`insteadOf`), so no test reads the
@@ -209,6 +247,7 @@ func newScratch(t *testing.T) *scratch {
 	s.write(filepath.Join(s.tools, "gh"), standInGh, 0o755)
 	s.write(filepath.Join(s.tools, "make"), standInMake, 0o755)
 	s.write(filepath.Join(s.tools, "git"), standInGit, 0o755)
+	s.write(filepath.Join(s.tools, "tar"), standInTar, 0o755)
 	s.write(filepath.Join(s.tools, "sleep"), "#!/bin/sh\nexit 0\n", 0o755)
 	s.write(filepath.Join(s.gh, "ci"), greenRun, 0o600)
 	s.git("init", "-q", "-b", "master")
@@ -338,6 +377,10 @@ func (s *scratch) prepared(ctx context.Context, more []string, name string, args
 	if err != nil {
 		s.t.Fatal(err)
 	}
+	realTar, err := exec.LookPath("tar")
+	if err != nil {
+		s.t.Fatal(err)
+	}
 	for _, pair := range os.Environ() {
 		key, _, _ := strings.Cut(pair, "=")
 		switch key {
@@ -349,7 +392,7 @@ func (s *scratch) prepared(ctx context.Context, more []string, name string, args
 		}
 	}
 	cmd.Env = append(cmd.Env, "PATH="+s.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+filepath.Join(filepath.Dir(s.dir), "tmp"),
-		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull, "GH_ANSWERS="+s.gh, "REAL_MAKE="+realMake, "REAL_SLEEP="+realSleep, "REAL_GIT="+realGit, "RELEASE_CI_POLL_SECONDS=1")
+		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull, "GH_ANSWERS="+s.gh, "REAL_MAKE="+realMake, "REAL_SLEEP="+realSleep, "REAL_GIT="+realGit, "REAL_TAR="+realTar, "RELEASE_CI_POLL_SECONDS=1")
 	cmd.Env = append(cmd.Env, more...)
 	return cmd
 }
@@ -755,16 +798,21 @@ func TestReleaseSteps(t *testing.T) {
 	start := s.git("rev-parse", "HEAD")
 	want := newScratch(t)
 	want.pin("0.0.1")
-	// A published release with four files is not the release yet: the
-	// script asks again, and takes the one with five.
-	s.write(filepath.Join(s.gh, "api"), "false 4\n", 0o600)
-	s.write(filepath.Join(s.gh, "api.next"), "false 5\n", 0o600)
+	// Line 5's own path. At first GitHub has no release of the tag, and the
+	// call for it fails, while release.yml's run is in progress: the script
+	// waits. A published release with four files is not the release yet:
+	// the script asks again, and takes the one with five.
+	s.write(filepath.Join(s.gh, "api"), "no release\nfalse 4\nfalse 5\n", 0o600)
+	s.write(filepath.Join(s.gh, "release-run"), "in_progress -\n", 0o600)
 	got := s.release("0.0.1")
 	if got.code != 0 || ownLines(got.stderr) != "" {
 		t.Fatalf("the release: %+v", got)
 	}
-	if asked := strings.Count(string(must(os.ReadFile(filepath.Join(s.gh, "calls")))), " api repos/example/tally/releases/tags/v0.0.1 "); asked != 2 {
-		t.Fatalf("the script asked for the release %d times: a release with four files, and then with five, is two times", asked)
+	if asked := strings.Count(string(must(os.ReadFile(filepath.Join(s.gh, "calls")))), " api repos/example/tally/releases/tags/v0.0.1 "); asked != 3 {
+		t.Fatalf("the script asked for the release %d times: no release, then one with four files, then one with five, is three times", asked)
+	}
+	if runs := strings.Count(string(must(os.ReadFile(filepath.Join(s.gh, "calls")))), " run list --repo example/tally --workflow release.yml --event push "); runs != 2 {
+		t.Fatalf("the script looked at release.yml's run %d times: one time after each look that found no release of five files, which is two times", runs)
 	}
 	commit := s.git("rev-parse", "HEAD")
 	if s.read("plugin/bin/VERSION") != "0.0.1\n" || !strings.Contains(s.read("plugin/.claude-plugin/plugin.json"), `"version": "0.0.1"`) || s.read("plugin/bin/checksums.txt") != want.read("plugin/bin/checksums.txt") {
@@ -845,7 +893,6 @@ func TestReleaseThatStopped(t *testing.T) {
 	// A release that no run publishes in time.
 	other := newScratch(t)
 	other.withoutTheRefusal("0.0.1")
-	other.write(filepath.Join(other.gh, "api"), "true 5\n", 0o600)
 	other.write(filepath.Join(other.gh, "release-run"), "in_progress -\n", 0o600)
 	got = other.release("0.0.1", "RELEASE_PUBLISH_WAIT_SECONDS=3")
 	if own := ownLines(got.stderr); got.code != 1 || strings.Count(own, "\n") != 1 || !strings.HasPrefix(own, "release: STOPPED: the tag v0.0.1 is pushed, and the release is not published after 3s") {
@@ -962,34 +1009,39 @@ func startInAGroup(t *testing.T, ctx context.Context, cancel context.CancelFunc,
 // of this machine. dash does not run its EXIT trap when a signal ends it:
 // the script has a trap for the signal also. The stand-in for make holds
 // the build, and the test sends TERM to the script's shell first and then
-// to its group: the launcher's tests say why. Each shell has a part of its
-// own, with its own end.
+// to its group: the launcher's tests say why. Each shell and each of HUP,
+// INT and TERM has a part of its own, with its own end. No signal is left
+// out: theSignals says how, for a signal that the test's process ignores.
 func TestReleaseDryRunThatASignalEnds(t *testing.T) {
 	for _, shell := range shells() {
-		t.Run(filepath.Base(shell), func(t *testing.T) {
-			s := newScratch(t)
-			s.write(filepath.Join(s.gh, "hold-cross"), "", 0o600)
-			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-			run := startInAGroup(t, ctx, cancel, s.prepared(ctx, []string{"work_item=542", "DRY_RUN=1"}, shell, "scripts/release.sh", "0.0.1"))
-			tmp := filepath.Join(filepath.Dir(s.dir), "tmp")
-			until(t, "the dry run's build in its copy", func() bool { return exists(filepath.Join(s.gh, "cross-called")) })
-			if entries, _ := os.ReadDir(tmp); len(entries) != 1 {
-				t.Fatalf("in the build: the directory for temporary files holds %v", entries)
-			}
-			if err := syscall.Kill(run.group, syscall.SIGTERM); err != nil {
-				t.Fatal(err)
-			}
-			if err := syscall.Kill(-run.group, syscall.SIGTERM); err != nil {
-				t.Fatal(err)
-			}
-			if got, late, _ := run.collect(); late || got.code == 0 {
-				t.Fatalf("the dry run that a signal ended: %+v, at the test's bound: %v", got, late)
-			}
-			run.untilEnded("the end of the dry run and of what it started")
-			if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
-				t.Fatalf("the dry run that a signal ended left %v", entries)
-			}
-		})
+		for _, sig := range theSignals(t, "HUP", "INT", "TERM") {
+			t.Run(filepath.Base(shell)+"/"+sig.name, func(t *testing.T) { dryRunThatASignalEnds(t, shell, sig) })
+		}
+	}
+}
+
+func dryRunThatASignalEnds(t *testing.T, shell string, sig sent) {
+	s := newScratch(t)
+	s.write(filepath.Join(s.gh, "hold-cross"), "", 0o600)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	run := startInAGroup(t, ctx, cancel, s.prepared(ctx, []string{"work_item=542", "DRY_RUN=1"}, shell, "scripts/release.sh", "0.0.1"))
+	tmp := filepath.Join(filepath.Dir(s.dir), "tmp")
+	until(t, "the dry run's build in its copy", func() bool { return exists(filepath.Join(s.gh, "cross-called")) })
+	if entries, _ := os.ReadDir(tmp); len(entries) != 1 {
+		t.Fatalf("in the build: the directory for temporary files holds %v", entries)
+	}
+	if err := syscall.Kill(run.group, sig.sig); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(-run.group, sig.sig); err != nil {
+		t.Fatal(err)
+	}
+	if got, late, _ := run.collect(); late || got.code == 0 {
+		t.Fatalf("the dry run that a signal ended: %+v, at the test's bound: %v", got, late)
+	}
+	run.untilEnded("the end of the dry run and of what it started")
+	if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+		t.Fatalf("the dry run that a signal ended left %v", entries)
 	}
 }
 
@@ -1078,8 +1130,7 @@ func TestReleaseReadsItsOwnRepositoryAndItsOwnRun(t *testing.T) {
 	s := newScratch(t)
 	s.withoutTheRefusal("0.0.1")
 	s.write(filepath.Join(s.gh, "release-run-by-hand"), "completed failure\n", 0o600)
-	s.write(filepath.Join(s.gh, "api"), "true 0\n", 0o600)
-	s.write(filepath.Join(s.gh, "api.next"), "false 5\n", 0o600)
+	s.write(filepath.Join(s.gh, "api"), "no release\nfalse 5\n", 0o600)
 	got := s.release("0.0.1", "GH_REPO=another/repository")
 	if got.code != 0 || ownLines(got.stderr) != "" || !strings.HasSuffix(got.stdout, "release: 5. the release v0.0.1 is published with its five files\n") {
 		t.Fatalf("a release with a rehearsal's run on its commit: %+v", got)
@@ -1151,5 +1202,49 @@ func TestReleaseVersion(t *testing.T) {
 		if got := s.command(nil, "sh", "scripts/release-version.sh", bad); got.code != 1 || got.stdout != "" || strings.Count(got.stderr, "\n") != 1 || !strings.Contains(got.stderr, words) {
 			t.Fatalf("the value %q: want exit 1 and the one line with %q, have %+v", bad, words, got)
 		}
+	}
+}
+
+// The dry run and a tree that it cannot build as it stands. A tracked
+// file that is gone from the tree: the dry run copies the files that the
+// tree has, says that the tree is not clean, and ends with 0 and nothing
+// on stderr. A part of the copy that fails: one line, and exit 1. A
+// plugin.json whose version has no line of its own: the version does not
+// go into it, and the dry run says so and stops, as a run that is no dry
+// run does.
+func TestReleaseDryRunInATreeThatIsNotAsItExpects(t *testing.T) {
+	gone := newScratch(t)
+	gone.write(filepath.Join(gone.dir, "notes.txt"), "a tracked file\n", 0o644)
+	gone.git("add", "-A")
+	gone.git("commit", "-q", "-m", "0: Add a file")
+	if err := os.Remove(filepath.Join(gone.dir, "notes.txt")); err != nil {
+		t.Fatal(err)
+	}
+	want := newScratch(t)
+	want.pin("0.0.1")
+	got := gone.release("0.0.1", "DRY_RUN=1")
+	if got.code != 0 || got.stderr != "" || !strings.HasPrefix(got.stdout, "release: DRY_RUN=1: a run that is no dry run refuses here: the tree is not clean") ||
+		!strings.Contains(got.stdout, want.read("plugin/bin/checksums.txt")) || !strings.HasSuffix(got.stdout, "release: DRY_RUN=1: nothing is changed in the tree, and no tag is made\n") {
+		t.Fatalf("the dry run with a tracked file that is gone from the tree: %+v", got)
+	}
+
+	for _, part := range []string{"tar-create-fails", "tar-extract-fails"} {
+		failed := newScratch(t)
+		failed.write(filepath.Join(failed.gh, part), "", 0o600)
+		if got := failed.release("0.0.1", "DRY_RUN=1"); got.code != 1 || got.stderr != "release: DRY_RUN=1: cannot copy the tree\n" || strings.Contains(got.stdout, "tally_0.0.1_") {
+			t.Fatalf("the dry run with %s: %+v", part, got)
+		}
+		if entries, err := os.ReadDir(filepath.Join(filepath.Dir(failed.dir), "tmp")); err != nil || len(entries) != 0 {
+			t.Fatalf("the dry run with %s left %v (%v)", part, entries, err)
+		}
+	}
+
+	oneLineJSON := newScratch(t)
+	oneLineJSON.write(filepath.Join(oneLineJSON.dir, "plugin", ".claude-plugin", "plugin.json"), `{"name": "tally", "version": "0.0.0", "description": "On one line."}`+"\n", 0o644)
+	oneLineJSON.git("add", "-A")
+	oneLineJSON.git("commit", "-q", "-m", "0: Put plugin.json on one line")
+	got = oneLineJSON.release("0.0.1", "DRY_RUN=1")
+	if got.code != 1 || got.stderr != "release: DRY_RUN=1: the version 0.0.1 did not go into plugin/.claude-plugin/plugin.json in the copy of the tree: the file holds the version '0.0.0'. \"version\" must start a line of its own. A run that is no dry run stops here also\n" || strings.Contains(got.stdout, "tally_0.0.1_") {
+		t.Fatalf("the dry run with a plugin.json on one line: %+v", got)
 	}
 }
