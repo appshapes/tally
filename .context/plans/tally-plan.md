@@ -885,6 +885,22 @@ and 3, and the comments on the work item) and the facts of experiment E5:
          - **A signal to the download's shell alone** is obeyed when its `curl` ends, 120 seconds at
            most; the lock and the new file are removed then. A signal to the whole group ends `curl`
            too. Measured with TERM.
+         - **A signal in two moments leaves the lock**, also after Step 5a.1's line 5. In a command:
+           between the `mkdir` that makes the lock and the next word, `held=1`. In a cold
+           `hook SessionStart`: between that `mkdir` and the traps of the background download, where the
+           hook's own shell has no trap. Measured on 2026-11-29 by the agent review of this text, with a
+           stand-in for `mkdir` that sends
+           TERM after it made the lock, in bash 3.2, dash on macOS and on Debian, and busybox: the
+           command ended with 1, the hook with 143, and the lock stayed. Then the lines on KILL above
+           hold.
+         - **A signal during a command's last `tidy` is lost.** From the first line of that `tidy` to
+           the line after it, `trap -`, the shell ignores HUP, INT and TERM. The launcher then runs the
+           binary, which gets the signals as before. Measured by that review with TERM at the last
+           `rmdir`.
+         - **bash 3.2 can print one warning** on stderr, `run_pending_traps: bad value in
+           trap_list[15]`, when a signal comes in the moment before `tidy` ignores it. The agent review
+           of this text saw it in a loop of its own, 55 times in 301 signals, and not in the launcher.
+           In the background download, stderr is `/dev/null`.
          - **Two calls that find one old lock in the same moment** can both take it: the second removes
            the lock that the first has just made, and then the first's new file. What follows for the
            first depends on the moment. When its `curl` had already made the file, the first finds no
@@ -1721,10 +1737,15 @@ Step 5b starts: Step 5a.1, below. The review, with `scripts/review/step-5a/`:
 - Not checked: a real download, because there is no release; a machine with no `curl`, but for the
   launcher's own line with no `curl` on `PATH`; the lock's age with busybox.
 
+**Corrected on 2026-11-29**: the review's "no fault" was wrong in one place. The test of Step 5a.1's
+line 1 found that a signal can leave the lock, and with it no download starts for ten minutes. Step 5a.1's
+line 5 has the fault, its numbers and its correction.
+
 ### Step 5a.1. The corrections of the review of Step 5a (work item 542)
 
-Not a new part of the launcher: four corrections, and no change in what the launcher does. Step 5b does
-not start before this step is reviewed.
+Not a new part of the launcher: five corrections. Four change nothing in what the launcher does. The
+fifth, added on 2026-11-29 at the builder's question, corrects a fault that the test of line 1 found.
+Step 5b does not start before this step is reviewed.
 
 **Do.**
 
@@ -1746,9 +1767,66 @@ not start before this step is reviewed.
 4. The script's first comment says "one time for each version". It says what point 47's "Nothing else is
    sent" says: one request for each version, and one more only after a fetch that did not put the binary
    in its place.
+5. **A signal can leave the lock: correct the launcher in two places** (2026-11-29). The builder found
+   it with the test of line 1, which failed in 2 of 96 runs under load. The reviewing session measured
+   it again.
+   - **The fault.** The launcher of f32bec4 has `trap 'tidy' EXIT` and `trap 'exit 1' HUP INT TERM`. A
+     signal comes to the process group, `curl` ends, the shell comes to its end, and its EXIT trap starts
+     `tidy`. In some runs the shell runs the signal's trap only then, in the middle of `tidy`. That trap
+     is `exit 1`, and a shell does not run its EXIT trap a second time. So `rmdir "$lock"` never runs.
+     The lock then stays for ten minutes. Each command waits 130 seconds and fails. Each cold
+     `SessionStart` prints the start line and starts no download. The command's own two traps are the
+     same two lines, so a command has the same fault.
+   - **Measured** with `scripts/review/step-5a/term-to-group.py`, on macOS, at a load average of 70 to
+     100: the lock stayed in 23 of 200 runs with `/bin/sh` (bash 3.2) and in 36 of 200 with `/bin/dash`.
+     No new file stayed in those runs (counted in the runs' directories). The builder's own driver gave
+     9 and 14 of 320 at a load average of 10. `signal-in-tidy.sh <...> rm` in that directory sends the
+     signal in the middle of `tidy` every time, with no load: the lock stays in each run, in both shells.
+   - **Change 1** (the builder's): `tidy` starts with `trap '' HUP INT TERM`. From there a signal cannot
+     end the shell before `tidy` gives the lock back. The line after the command's last `tidy`,
+     `trap - EXIT HUP INT TERM`, puts the signals back before the `exec`.
+   - **Change 1 alone leaves a window.** The shell can run the signal's trap after the EXIT trap began and
+     before the first command of `tidy`. Then the new file stays also. With change 1 alone, as the
+     script is: 0 of 600 runs. With a trace in the background shell, which makes the window wide: 1 of
+     150 and 1 of 250 runs with `/bin/sh`, and 1 of 250 with `/bin/dash`. Each of the three traces ends
+     with `tidy` and then `exit 1`, and no command of `tidy` between them.
+   - **Change 2**: the two lines `trap 'exit 1' HUP INT TERM` become `trap 'tidy; exit 1' HUP INT TERM`.
+     The signal's trap then does the work of `tidy` itself before it ends the shell.
+   - **Change 2 needs change 1.** With change 2 alone, one signal in the middle of `tidy` makes the trap
+     start `tidy` again. `signal-in-tidy.sh <...> rmdir` sends the signal after the lock is removed and
+     before `tidy` knows it: `rmdir` then ran 2 times on the lock with `/bin/sh` and 138 times with
+     `/bin/dash`, where one call is right. A second `rmdir` can remove the lock of another process.
+   - **Measured with both changes**, at a load average of 90 to 150: the lock stayed in 0 of 800 runs as
+     the script is (400 for each shell), and in 0 of 600 runs with the trace (300 for each shell). No new
+     file stayed. Both forms of `signal-in-tidy.sh` leave nothing, with one call of `rmdir`. The
+     launcher's tests of f32bec4, `sh -n`, and shellcheck 0.9.0 and the local one pass on the copy.
+     These numbers alone do not prove change 2: at the rate that change 1 gave with a trace, 600 clean
+     runs occur by chance about 1 time in 16. The proof is in the script: the trap that ends the shell
+     runs `tidy` first.
+   - **The tests**, each in each shell of the machine, with no load and no clock. One test has a stand-in
+     for `rm` that sends TERM to the shell that called it: it fails with the launcher of f32bec4. One
+     test has a stand-in for `rmdir` that removes the lock and then sends TERM: it accepts one call, and
+     it fails with change 2 alone. The two together hold change 1. No test can hold change 2 by itself,
+     because its window has no command in it. The launcher's comment says why that line is there. The
+     test of line 1 stays.
+   - **A fact for the test of line 1.** A stand-in for `curl` that is a shell script does not always end
+     at the signal. In some runs the script went on after its `sleep` ended, and wrote the file. The
+     launcher then put a checked binary into its place and gave the lock back. That is a correct end.
+     In other runs a process of the group lived until the stand-in's `sleep` ended; the cause is not
+     found. So the test accepts a complete download, or its stand-in ends with `exec sleep`, which
+     leaves no shell between the signal and the end. The real `curl` is no shell.
+   - **What stays**, as limits in point 47's line 9: two moments in which a signal still leaves the lock,
+     a signal that is lost, and a warning of bash 3.2.
+   - **The driver's name.** A driver in Python is not named `signal.py`: Python puts a script's directory
+     first on its path, so that file takes the place of Python's own `signal` module for each script
+     beside it. `scripts/experiments/step-5a-live-checks/` has a `time.py`: look at that name too.
 
-**Done when** `make check` passes, each of the three tests fails with its rule broken and passes with
-the launcher as it is, and `git diff f32bec4 -- plugin/bin/tally` shows the comment alone.
+**Done when** `make check` passes; each of the tests of lines 1 to 3 fails with its rule broken; the test
+with the stand-in for `rm` fails with the launcher of f32bec4; the test with the stand-in for `rmdir`
+fails with change 2 alone; and both pass with the corrected launcher.
+`git diff f32bec4 -- plugin/bin/tally` shows the first comment, the line in `tidy`, the two trap lines and
+their comments, and nothing more. The commit keeps the builder's driver and its numbers, under
+`scripts/experiments/step-5a-live-checks/`.
 
 ### Step 5b. The release's build, script and workflow (work item 542)
 
