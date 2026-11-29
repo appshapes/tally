@@ -796,7 +796,7 @@ Settled on 2026-11-28 for step 5, with the owner's rulings of that day on work i
 and 3, and the comments on the work item) and the facts of experiment E5:
 
 47. **A release that others can install.** Only this repository changes. A release is the owner's to call:
-    the steps 5a to 5c make one possible and cut none (with Steps 5a.1 to 5a.4 and Step 5b.1, the
+    the steps 5a to 5c make one possible and cut none (with Steps 5a.1 to 5a.4, 5b.1 and 5b.2, the
     corrections of the reviews).
     - **What a member gets.** The plugin's files of the last release's commit, and that release's binary
       from this repository's release page. Nothing of what `master` holds since. Brigade's marketplace
@@ -2180,8 +2180,8 @@ on its way. The review:
   on `master` with a green run, the version files and the checksums of a release.
 - Not checked: the job `publish`, which a tag alone runs; the real `make push` inside the script; the
   cases of `make checksums-check` with a tag, and the 821 lines of `release_test.go`, but for their
-  pass. The second reader, `frank-brigade-agy-neon`, was asked to read the tests: a fault that it finds
-  is one more line of Step 5b.1.
+  pass. The second reader, `frank-brigade-agy-neon`, was asked to read the tests. Its report came after
+  this review: its faults are Step 5b.2.
 
 ### Step 5b.1. The corrections of the review of Step 5b (work item 542)
 
@@ -2253,13 +2253,69 @@ pushed. Step 5c does not start before this step is reviewed.
 **Stop and ask if** a line needs a secret, a token or a permission that the workflow's own token does
 not have, or a change of a ruleset.
 
+**Lines 7 to 11, by a message of 2026-11-29.** The Codex CLI session `frank-brigade-codex-reviewer` read
+`cmd/tally/release_test.go` after the review of Step 5b, and broke rules of the scripts in a copy. Five
+of its findings went to the builder in a message, as lines 7 to 11 of this step. The builder built them
+in commit 6f1dc00, and row T-61 has them. They are: the cleanup of the dry run's signal test; a stand-in
+for `gh` that knows each call; a published release with four files and then with five; a dry run that
+leaves git's network alone; and the bound of `scratch.command`.
+
+### Step 5b.2. The dry run, and one stand-in of the release tests (work item 542)
+
+Four lines that are open on commit 6f1dc00. They came on 2026-11-29 from `frank-brigade-agy-neon`
+(Antigravity CLI on Gemini 4 Neon), which read Step 5b for its behaviour. The reviewing session
+confirmed lines 1 and 2 by runs of its own on 6f1dc00. A safety check of its own tools stopped the
+removal that a run of line 3 needs. The agent that read this text ran all four lines in scratch clones
+of 6f1dc00: each holds. No release is cut, and no tag is pushed. Step 5c does not start before this
+step is reviewed.
+
+**Do.**
+
+1. **The dry run's signal test sends TERM alone.** `scripts/release.sh` sets its trap for HUP, INT and
+   TERM. A dry run whose trap is for TERM alone passes every release test (measured). Send each of the
+   three signals, with the launcher tests' way for a signal that the test's process ignores.
+2. **The stand-in for `gh api` has no answer that fails for a tag with no published release.** GitHub's
+   call ends with an error there, also while the release is a draft. The stand-in ends well with no
+   text. Two tests give it a draft, as `true 5` and as `true 0`, which that address never gives. A
+   line 5 with no `|| state=` at its look passes every release test (measured). In a real release,
+   `set -e` ends that script at its first look, with no line. Make the stand-in fail as GitHub does.
+   Test line 5's own path: no release yet, then a run in progress, then the release with five files.
+3. **The dry run and a tracked file that is gone.** The dry run copies the tree as it is.
+   `git ls-files` also names a tracked file that the tree no longer has. `tar` then prints its own
+   errors on stderr. The pipe hides the failure of its left side, so the dry run ends with 0 (Neon's
+   run, with `README.md` taken away). Copy only the files that the tree has. Hold the failure of each
+   part of the copy.
+4. **The dry run does not look at `plugin.json` after it wrote the version.** A run that is no dry run
+   stops when the version did not go in. With `plugin.json` on one line, the dry run says that the
+   file holds the version, and it does not (Neon's run). Do the same look in the copy.
+
+**Recorded, with no change asked.** In line 5, the script takes each failure of `gh run list` as "no run
+yet", for the whole wait of 30 minutes. `RELEASE_CI_POLL_SECONDS=0` is refused late, and not at all in a
+dry run. No test holds the order of two refusals, a tree that is not clean and another branch. The
+helper that takes the refusal out by its two marks can stop with a panic when the marks are in the wrong
+order; Step 5c takes that helper out. `TestCrossGivesTheSameBytes` computes no checksum by itself; with
+the Makefile's checksums made zeroes, `TestChecksumsCheck` fails, so the tests hold that rule.
+
+**Done when** each line below holds.
+
+- `make check` passes, and ci is green.
+- Each of these scripts fails a release test: a dry run whose trap is for TERM alone; a line 5 with no
+  `|| state=`.
+- Tests: the dry run with a tracked file that is gone prints no line of `tar` and builds. A copy whose
+  first `tar` fails stops the dry run. The dry run with `plugin.json` on one line stops with one line
+  that names `plugin.json` and the version that it holds.
+
 ### Step 5c. The marketplace, the page and the record (work item 542)
 
-Not before Step 5b.1 is reviewed.
+Not before Step 5b.1 and Step 5b.2 are reviewed.
 
 **Do.** Of point 47: "The marketplace file", line 6 of "The release's steps" with `make release-pin`, and
 the last line of "`make checksums-check`", which is the marketplace's. Take out the refusal that Step 5b
-put into line 1 of `scripts/release.sh` for the marketplace's step. In the README, a section "Install"
+put into line 1 of `scripts/release.sh` for the marketplace's step. `CHANGELOG.md` says of the plugin "with
+no background process and nothing sent to a server", and three lines below it says that the launcher
+fetches the binary (found at the review of Step 5b, 2026-11-29). Make that sentence true, with the words
+that the bullet "A team that does not install it incurs nothing" of `invariants.md` has after this
+step's commit. The landing comment has the new sentence. In the README, a section "Install"
 for a member: the two commands, and that a new session is started after them; that a member who is asked
 to allow `tally` commands can allow them all; what the launcher fetches and from where, and that the first
 session after an install or an update fetches it at its start and counts from its first prompt; that it
