@@ -2260,6 +2260,33 @@ in commit 6f1dc00, and row T-61 has them. They are: the cleanup of the dry run's
 for `gh` that knows each call; a published release with four files and then with five; a dry run that
 leaves git's network alone; and the bound of `scratch.command`.
 
+**Reviewed on 2026-11-29** by Frank's session `reviewer-session-usage-frank`, on commits becd82e and
+6f1dc00. Each "Done when" line holds, lines 7 to 11 hold, and nothing of this step is to correct. What
+the later read found is Step 5b.2. The review:
+
+- `make check` passes, and ci is green on both commits. The release tests pass with the race detector.
+- The four variables hold. With `go_build_flags`, `go_build_env`, `release_targets` and `sha256` set on
+  the command line, `make cross` gives the checksums of a plain build. With `go_build_flags` set in
+  `MAKEFLAGS`, the same. They are the checksums of Step 5b's build.
+- `scripts/release-version.sh` refuses a value of two lines and `0.0.0`, and takes `1.2.3`.
+- The rehearsal again, read on GitHub: run 46298869012 is green on the branch `rehearsal/542-step-5b1`,
+  with the job `publish` skipped. Origin has `master` alone, no tag and no release.
+- By a read of the changes. Each failure before the release commit goes through one function, which
+  puts the three files back from the commit and prints the stop's line. The tag's push has its four
+  cases, with origin's answer for the tag's commit. Each call of `gh` has the repository of origin's
+  address, and the scripts set `GH_REPO` themselves. The script looks for the changelog's heading as text.
+  The workflow takes the drafts of its tag away before it makes its own, and its comment says what
+  holds.
+- Three scripts that the reviewing session broke on purpose now fail a release test: a check that asks for
+  another workflow, a line 5 that takes a published release with four files, and a dry run that fetches
+  from origin.
+- **Recorded, with no change asked.** In the workflow's new step, a pipe reads the list of drafts. A
+  The pipe hides a list that fails, and the step then removes nothing: a step runs with `bash -e`, which
+  has no `pipefail`. The job's last step still takes a draft away after a failure.
+- Not checked: the job `publish` with its new step, and the step of the job `check` that runs
+  `scripts/release-ci-check.sh`. A tag alone runs the two on GitHub: a rehearsal leaves that step
+  before the script.
+
 ### Step 5b.2. The dry run, and one stand-in of the release tests (work item 542)
 
 Four lines that are open on commit 6f1dc00. They came on 2026-11-29 from `frank-brigade-agy-neon`
