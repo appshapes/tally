@@ -10,11 +10,15 @@
 # `scripts/checksums-check.sh` holds the committed file to what this script prints for the file's own commit,
 # byte for byte. So this script is the one place that has the file's form.
 #
-# The address is the repository's `https` address, whatever the clone's origin is: a member's Claude Code
-# fetches the plugin from it with no sign-in.
+# The address is the `https` address of the repository that `scripts/release-lib.sh` names, whatever the
+# clone's origin is: a member's Claude Code fetches the plugin from it with no sign-in.
 #
 # It prints the file and exits 0, or one line on stderr and exits 1. POSIX sh.
 set -eu
+
+here=$(dirname "$0")
+# shellcheck source=scripts/release-lib.sh
+. "$here/release-lib.sh"
 
 sha=${1:-}
 case $sha in
@@ -33,7 +37,7 @@ cat <<EOF
       "name": "tally",
       "source": {
         "source": "git-subdir",
-        "url": "https://github.com/appshapes/tally.git",
+        "url": "https://github.com/$marketplace_repo.git",
         "path": "plugin",
         "sha": "$sha"
       }

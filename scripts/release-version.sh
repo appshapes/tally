@@ -17,4 +17,7 @@ case $v in
   ''|*[!0-9.]*) echo "not a version <n>.<n>.<n>: it is empty, or it has a character that no version has" >&2; exit 1 ;;
 esac
 printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not a version <n>.<n>.<n>: '$v'" >&2; exit 1; }
+# A number of at most nine digits: the scripts compare the numbers of two versions, and a shell does not
+# compare a number that is longer than its own.
+printf '%s\n' "$v" | grep -Eq '^[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}$' || { echo "not a version <n>.<n>.<n>: a number of '$v' has more than nine digits" >&2; exit 1; }
 [ "$v" != 0.0.0 ] || { echo "0.0.0 is the version of no release: it cannot be released" >&2; exit 1; }

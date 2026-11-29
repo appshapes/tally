@@ -86,7 +86,7 @@ case "$1 $2" in
       esac
       shift 2
     done
-    [ "$repo" = example/tally ] || unknown "another repository ($repo)"
+    [ "$repo" = appshapes/tally ] || unknown "another repository ($repo)"
     [ "$sha" = "$("$REAL_GIT" rev-parse HEAD)" ] || unknown "a commit that is not the whole sha of HEAD ($sha)"
     case "$workflow $event" in
       "ci.yml ")
@@ -98,7 +98,7 @@ case "$1 $2" in
     unknown "a workflow or an event that the stand-in does not know ($workflow, $event)" ;;
   "api "*)
     [ $# -eq 4 ] && [ "$3" = --jq ] || unknown "the arguments of gh api"
-    printf '%s\n' "$2" | grep -Eq '^repos/example/tally/releases/tags/v[0-9]+\.[0-9]+\.[0-9]+$' || unknown "an address that the stand-in does not know ($2)"
+    printf '%s\n' "$2" | grep -Eq '^repos/appshapes/tally/releases/tags/v[0-9]+\.[0-9]+\.[0-9]+$' || unknown "an address that the stand-in does not know ($2)"
     # The file ` + "`api`" + ` has one line for each call, and its last line stays. GitHub answers this address for
     # a published release only: for a tag with no release, and for a draft, the call fails. So only a line
     # that begins with "false", which is the release's "draft", is an answer.
@@ -128,6 +128,9 @@ unknown "a call that the stand-in does not know"
 // not come back, so that a test can send a signal in the build.
 // `pin-push-fails`: the push of the marketplace's commit fails after
 // `git add`. `pin-push-fails-after-the-commit`: it fails after the commit.
+// `pin-push-fails-after-the-push`: it fails after origin took the commit.
+// `hold-pin-push`: it stages the file, writes the file `pin-push-called`
+// and does not come back.
 const standInMake = `#!/bin/sh
 case "$1" in
   push)
@@ -137,8 +140,17 @@ case "$1" in
           git add -A
           exit 1
         fi
+        if [ -e "$GH_ANSWERS/hold-pin-push" ]; then
+          git add -A
+          : > "$GH_ANSWERS/pin-push-called"
+          exec "$REAL_SLEEP" 3600
+        fi
         if [ -e "$GH_ANSWERS/pin-push-fails-after-the-commit" ]; then
           git add -A && git commit -q -m "${2#message=}"
+          exit 1
+        fi
+        if [ -e "$GH_ANSWERS/pin-push-fails-after-the-push" ]; then
+          git add -A && git commit -q -m "${2#message=}" && git push -q origin master
           exit 1
         fi ;;
     esac
@@ -166,7 +178,9 @@ var versionLine = regexp.MustCompile(`"version": "[^"]*"`)
 // it, by a file of `$GH_ANSWERS`. `tag-push-lost`: the push is made, and
 // gives an error. `tag-push-other`: the push fails, and origin has the tag
 // on the commit that the file names. `tag-push-unknown`: the push fails,
-// and `git ls-remote` fails also. `no-network`: a call that reads origin
+// and `git ls-remote` fails also. `hold-tag-push`: the push writes the file
+// `tag-push-called` and does not come back. `hold-after-the-tag-push`: the
+// push is made, and then the same. `no-network`: a call that reads origin
 // fails, and writes a line to the file `unknown`, which fails the test.
 // Every other call is the real git's.
 const standInGit = `#!/bin/sh
@@ -188,7 +202,16 @@ if [ "$1" = push ] && [ "$2" = origin ]; then
         "$REAL_GIT" push -q origin "$(cat "$GH_ANSWERS/tag-push-other"):refs/tags/$3"
         exit 1
       fi
-      [ ! -e "$GH_ANSWERS/tag-push-unknown" ] || exit 1 ;;
+      [ ! -e "$GH_ANSWERS/tag-push-unknown" ] || exit 1
+      if [ -e "$GH_ANSWERS/hold-tag-push" ]; then
+        : > "$GH_ANSWERS/tag-push-called"
+        exec "$REAL_SLEEP" 3600
+      fi
+      if [ -e "$GH_ANSWERS/hold-after-the-tag-push" ]; then
+        "$REAL_GIT" "$@" >/dev/null 2>&1
+        : > "$GH_ANSWERS/tag-push-called"
+        exec "$REAL_SLEEP" 3600
+      fi ;;
   esac
 fi
 if [ "$1" = ls-remote ] && [ -e "$GH_ANSWERS/tag-push-unknown" ]; then
@@ -221,10 +244,11 @@ exec "$REAL_TAR" "$@"
 `
 
 // originAddress is the address of the scratch repository's origin as its
-// configuration has it: a GitHub repository's. git goes to the bare
-// repository beside it in its place (`insteadOf`), so no test reads the
-// network.
-const originAddress = "https://github.com/example/tally.git"
+// configuration has it: the repository that the marketplace file names. git
+// goes to the bare repository beside it in its place (`insteadOf`). And the
+// tests' git can use no protocol but `file` (GIT_ALLOW_PROTOCOL): so no
+// test reads the network, and none can push to that repository.
+const originAddress = "https://github.com/appshapes/tally.git"
 
 const greenRun = "101 completed success https://example.invalid/run/101\n"
 const redRun = "102 completed failure https://example.invalid/run/102\n"
@@ -241,7 +265,7 @@ func newScratch(t *testing.T) *scratch {
 		}
 	}
 	top := filepath.Join("..", "..")
-	for _, name := range []string{"Makefile", "go.mod", "CHANGELOG.md", ".gitignore", "cmd", "internal", "plugin", filepath.Join("scripts", "release.sh"), filepath.Join("scripts", "release-ci-check.sh"), filepath.Join("scripts", "release-version.sh"), filepath.Join("scripts", "release-pin.sh"), filepath.Join("scripts", "marketplace.sh"), filepath.Join("scripts", "checksums-check.sh")} {
+	for _, name := range []string{"Makefile", "go.mod", "CHANGELOG.md", ".gitignore", "cmd", "internal", "plugin", filepath.Join("scripts", "release.sh"), filepath.Join("scripts", "release-ci-check.sh"), filepath.Join("scripts", "release-version.sh"), filepath.Join("scripts", "release-pin.sh"), filepath.Join("scripts", "release-lib.sh"), filepath.Join("scripts", "marketplace.sh"), filepath.Join("scripts", "checksums-check.sh")} {
 		copyTree(t, filepath.Join(top, name), filepath.Join(s.dir, name))
 	}
 	// The scratch tree is the tree of no release, whatever this tree holds:
@@ -406,7 +430,7 @@ func (s *scratch) prepared(ctx context.Context, more []string, name string, args
 		}
 	}
 	cmd.Env = append(cmd.Env, "PATH="+s.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+filepath.Join(filepath.Dir(s.dir), "tmp"),
-		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull, "GH_ANSWERS="+s.gh, "REAL_MAKE="+realMake, "REAL_SLEEP="+realSleep, "REAL_GIT="+realGit, "REAL_TAR="+realTar, "RELEASE_CI_POLL_SECONDS=1")
+		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull, "GIT_ALLOW_PROTOCOL=file", "GH_ANSWERS="+s.gh, "REAL_MAKE="+realMake, "REAL_SLEEP="+realSleep, "REAL_GIT="+realGit, "REAL_TAR="+realTar, "RELEASE_CI_POLL_SECONDS=1")
 	cmd.Env = append(cmd.Env, more...)
 	return cmd
 }
@@ -654,11 +678,45 @@ func TestReleaseRefusals(t *testing.T) {
 
 	// An origin that cannot be fetched: one line, and git's own lines stay
 	// out.
-	missing := "https://github.com/example/missing.git"
-	s.git("config", "url."+filepath.Join(filepath.Dir(s.dir), "no-such-origin.git")+".insteadOf", missing)
-	s.git("remote", "set-url", "origin", missing)
+	missing := filepath.Join(filepath.Dir(s.dir), "no-such-origin.git")
+	s.git("config", "--unset", "url."+s.origin+".insteadOf")
+	s.git("config", "url."+missing+".insteadOf", originAddress)
 	oneLine(t, "an origin that cannot be fetched", s.release("0.0.1"), "cannot fetch origin's master")
+	s.git("config", "--unset", "url."+missing+".insteadOf")
+	s.git("config", "url."+s.origin+".insteadOf", originAddress)
+
+	// An origin that is another repository than the marketplace's.
+	another := "https://github.com/another/tally.git"
+	s.git("config", "url."+s.origin+".insteadOf", another)
+	s.git("remote", "set-url", "origin", another)
+	oneLine(t, "an origin that is another repository", s.release("0.0.1"), "origin is the repository another/tally, and the marketplace file names appshapes/tally")
 	s.git("remote", "set-url", "origin", originAddress)
+	s.git("config", "url."+s.origin+".insteadOf", originAddress)
+
+	// A push address of its own would send each push to another place.
+	s.git("config", "remote.origin.pushurl", s.origin)
+	refused("an origin with a push address of its own", "0.0.1", "origin has a push address of its own")
+	s.git("config", "--unset", "remote.origin.pushurl")
+
+	// A master that is behind origin's, in a clone that does not know it
+	// yet: the script fetches origin's master before it compares.
+	s.git("commit", "-q", "--allow-empty", "-m", "0: A commit that this clone will not have")
+	s.git("push", "-q", "origin", "master")
+	s.git("reset", "-q", "--hard", head)
+	s.git("update-ref", "refs/remotes/origin/master", head)
+	oneLine(t, "a master that is behind origin's", s.release("0.0.1"), "master is not origin's master")
+	s.git("reset", "-q", "--hard", "origin/master")
+	head = s.git("rev-parse", "HEAD")
+
+	// A version that is no step up from the highest release of origin. The
+	// numbers are compared as numbers: 0.0.9 is not higher than 0.0.10.
+	s.git("tag", "-a", "v0.0.10", "-m", "v0.0.10")
+	s.git("push", "-q", "origin", "v0.0.10")
+	s.git("tag", "-d", "v0.0.10")
+	oneLine(t, "a version that is no step up", s.release("0.0.9"), "the version 0.0.9 is not higher than the release 0.0.10")
+	oneLine(t, "a version that is a step up", s.release("0.0.11"), "CHANGELOG.md has no section '## [0.0.11]'")
+	s.git("push", "-q", "origin", ":refs/tags/v0.0.10")
+	s.git("tag", "-d", "v0.0.10")
 
 	s.git("tag", "v0.0.1")
 	refused("the tag, here", "0.0.1", "the tag v0.0.1 is there already")
@@ -811,10 +869,10 @@ func TestReleaseSteps(t *testing.T) {
 	if got.code != 0 || ownLines(got.stderr) != "" {
 		t.Fatalf("the release: %+v", got)
 	}
-	if asked := strings.Count(string(must(os.ReadFile(filepath.Join(s.gh, "calls")))), " api repos/example/tally/releases/tags/v0.0.1 "); asked != 4 {
+	if asked := strings.Count(string(must(os.ReadFile(filepath.Join(s.gh, "calls")))), " api repos/appshapes/tally/releases/tags/v0.0.1 "); asked != 4 {
 		t.Fatalf("the scripts asked for the release %d times: no release, then one with four files, then one with five, and one time more for the marketplace, is four times", asked)
 	}
-	if runs := strings.Count(string(must(os.ReadFile(filepath.Join(s.gh, "calls")))), " run list --repo example/tally --workflow release.yml --event push "); runs != 2 {
+	if runs := strings.Count(string(must(os.ReadFile(filepath.Join(s.gh, "calls")))), " run list --repo appshapes/tally --workflow release.yml --event push "); runs != 2 {
 		t.Fatalf("the script looked at release.yml's run %d times: one time after each look that found no release of five files, which is two times", runs)
 	}
 	// The last commit points the marketplace at the release, and the commit
@@ -1147,13 +1205,13 @@ func TestReleaseReadsItsOwnRepositoryAndItsOwnRun(t *testing.T) {
 	var ci, release, api int
 	for _, call := range calls {
 		switch {
-		case !strings.HasPrefix(call, "GH_REPO=example/tally "):
+		case !strings.HasPrefix(call, "GH_REPO=appshapes/tally "):
 			t.Fatalf("a call of gh for another repository: %q", call)
-		case strings.Contains(call, " run list --repo example/tally --workflow ci.yml "):
+		case strings.Contains(call, " run list --repo appshapes/tally --workflow ci.yml "):
 			ci++
-		case strings.Contains(call, " run list --repo example/tally --workflow release.yml --event push "):
+		case strings.Contains(call, " run list --repo appshapes/tally --workflow release.yml --event push "):
 			release++
-		case strings.Contains(call, " api repos/example/tally/releases/tags/v0.0.1 "):
+		case strings.Contains(call, " api repos/appshapes/tally/releases/tags/v0.0.1 "):
 			api++
 		default:
 			t.Fatalf("a call of gh that names no repository, or that the test does not know: %q", call)
@@ -1171,7 +1229,7 @@ func TestReleaseReadsItsOwnRepositoryAndItsOwnRun(t *testing.T) {
 	if got := s.command([]string{"GH_REPO=another/repository"}, "sh", "scripts/release-ci-check.sh", s.git("rev-parse", "HEAD")); got.code != 0 || got.stderr != "" {
 		t.Fatalf("the check of ci.yml's run by itself: %+v", got)
 	}
-	if alone := string(must(os.ReadFile(filepath.Join(s.gh, "calls")))); strings.Count(alone, "\n") != 1 || !strings.HasPrefix(alone, "GH_REPO=example/tally run list --repo example/tally --workflow ci.yml ") {
+	if alone := string(must(os.ReadFile(filepath.Join(s.gh, "calls")))); strings.Count(alone, "\n") != 1 || !strings.HasPrefix(alone, "GH_REPO=appshapes/tally run list --repo appshapes/tally --workflow ci.yml ") {
 		t.Fatalf("the call of gh by the check of ci.yml's run by itself: %q", alone)
 	}
 
@@ -1194,18 +1252,19 @@ func TestReleaseVersion(t *testing.T) {
 		}
 	}
 	for bad, words := range map[string]string{
-		"":           "not a version <n>.<n>.<n>",
-		"0.1":        "not a version <n>.<n>.<n>: '0.1'",
-		"1.2.3.4":    "not a version <n>.<n>.<n>: '1.2.3.4'",
-		"v1.2.3":     "not a version <n>.<n>.<n>",
-		"1.2.3-rc1":  "not a version <n>.<n>.<n>",
-		"1.2.3\nx":   "not a version <n>.<n>.<n>",
-		"x\n1.2.3":   "not a version <n>.<n>.<n>",
-		"1.2.3\n":    "not a version <n>.<n>.<n>",
-		"1.2.3 ":     "not a version <n>.<n>.<n>",
-		"0.0.0":      "0.0.0 is the version of no release",
-		"1..3":       "not a version <n>.<n>.<n>: '1..3'",
-		"1.2.3;echo": "not a version <n>.<n>.<n>",
+		"":                         "not a version <n>.<n>.<n>",
+		"0.1":                      "not a version <n>.<n>.<n>: '0.1'",
+		"1.2.3.4":                  "not a version <n>.<n>.<n>: '1.2.3.4'",
+		"v1.2.3":                   "not a version <n>.<n>.<n>",
+		"1.2.3-rc1":                "not a version <n>.<n>.<n>",
+		"1.2.3\nx":                 "not a version <n>.<n>.<n>",
+		"x\n1.2.3":                 "not a version <n>.<n>.<n>",
+		"1.2.3\n":                  "not a version <n>.<n>.<n>",
+		"1.2.3 ":                   "not a version <n>.<n>.<n>",
+		"0.0.0":                    "0.0.0 is the version of no release",
+		"1..3":                     "not a version <n>.<n>.<n>: '1..3'",
+		"1.2.12345678901234567890": "has more than nine digits",
+		"1.2.3;echo":               "not a version <n>.<n>.<n>",
 	} {
 		if got := s.command(nil, "sh", "scripts/release-version.sh", bad); got.code != 1 || got.stdout != "" || strings.Count(got.stderr, "\n") != 1 || !strings.Contains(got.stderr, words) {
 			t.Fatalf("the value %q: want exit 1 and the one line with %q, have %+v", bad, words, got)
@@ -1315,6 +1374,15 @@ func TestMarketplaceFile(t *testing.T) {
 	if p := file.Plugins[0]; p.Name != "tally" || p.Source.Source != "git-subdir" || p.Source.URL != "https://github.com/appshapes/tally.git" || p.Source.Path != "plugin" || p.Source.SHA != sha {
 		t.Fatalf("the plugin's entry: %+v", p)
 	}
+	// The scripts have the repository's name in one place, and the launcher
+	// has it in the address of its download: the two are one repository.
+	name := regexp.MustCompile(`(?m)^marketplace_repo=(\S+)$`).FindStringSubmatch(string(must(os.ReadFile(filepath.Join("..", "..", "scripts", "release-lib.sh")))))
+	if name == nil || !strings.Contains(got.stdout, `"url": "https://github.com/`+name[1]+`.git"`) {
+		t.Fatalf("the scripts' name of the repository, %q, is not the one of the marketplace file's address", name)
+	}
+	if launcher := string(must(os.ReadFile(filepath.Join("..", "..", "plugin", "bin", "tally")))); strings.Count(launcher, "github.com/") != 1 || !strings.Contains(launcher, "\nurl=https://github.com/"+name[1]+"/releases/download/v$version/$asset\n") {
+		t.Fatalf("the launcher's address does not name the repository %s one time", name[1])
+	}
 	for _, bad := range []string{"", sha[:39], sha + "0", strings.ToUpper(sha), "master", sha[:39] + "\n"} {
 		if got := s.command(nil, "sh", "scripts/marketplace.sh", bad); got.code != 1 || got.stdout != "" || strings.Count(got.stderr, "\n") != 1 || !strings.HasPrefix(got.stderr, "marketplace: ") {
 			t.Fatalf("the value %q: want exit 1, no file and one line, have %+v", bad, got)
@@ -1375,6 +1443,16 @@ func TestChecksumsCheckWithAMarketplaceFile(t *testing.T) {
 	// The sha of an annotated tag's own object is no commit.
 	s.git("tag", "-a", "v0.0.9", "-m", "v0.0.9", released)
 	fails("the sha of a tag's own object", marketplaceFile(s.git("rev-parse", "v0.0.9")), "which is no commit that this clone has")
+	// The tag `v0.0.0` is the tag of no release.
+	s.git("tag", "v0.0.0", later)
+	fails("a commit with the tag v0.0.0", marketplaceFile(later), "no tag v* that this clone knows is on that commit")
+	// The tag `v0.0.20` is not the tag of the version 0.0.2: the marketplace
+	// is behind then, and the line says so.
+	s.git("tag", "v0.0.20", later)
+	s.write(market, marketplaceFile(later), 0o644)
+	if got := check(); got.code != 0 || !strings.HasPrefix(got.stdout, "behind: the marketplace is at 0.0.20, and plugin/bin/VERSION holds 0.0.2: ") {
+		t.Fatalf("a marketplace at the tag v0.0.20, with the version 0.0.2: %+v", got)
+	}
 	// A symbolic link is no file of a release: one that names no file, and
 	// one that names a right file in another place.
 	if err := os.Remove(market); err != nil {
@@ -1453,15 +1531,7 @@ func TestReleasePinRefusals(t *testing.T) {
 	refused("a tag that is here and not on origin", pin("0.0.5"), "origin has no tag v0.0.5")
 	same("a refusal for a tag that is only here")
 	s.git("tag", "-d", "v0.0.5")
-	// A tag of origin whose commit is not in master.
-	s.git("checkout", "-q", "-b", "side")
-	s.git("commit", "-q", "--allow-empty", "-m", "0: A commit of a side branch")
-	s.git("tag", "-a", "v0.0.3", "-m", "v0.0.3")
-	s.git("push", "-q", "origin", "v0.0.3")
-	s.git("checkout", "-q", "master")
-	s.git("branch", "-q", "-D", "side")
 	before = s.state()
-	refused("a tag whose commit is not in master", pin("0.0.3"), "is not in origin's master")
 	s.write(filepath.Join(s.gh, "api"), "no release\n", 0o600)
 	refused("a release that is not published", pin("0.0.1"), "the release v0.0.1 is not published with its five files")
 	s.write(filepath.Join(s.gh, "api"), "false 4\n", 0o600)
@@ -1469,7 +1539,20 @@ func TestReleasePinRefusals(t *testing.T) {
 	s.git("remote", "set-url", "origin", s.origin)
 	refused("an origin that is no GitHub repository", pin("0.0.1"), "origin's address names no GitHub repository")
 	s.git("remote", "set-url", "origin", originAddress)
-	same("a refusal for the tag or the release")
+	same("a refusal for the release, or for origin's address")
+	// A tag of origin whose commit is not in master. The tag goes away
+	// again: it is the tag of a higher version than each release here.
+	s.git("checkout", "-q", "-b", "side")
+	s.git("commit", "-q", "--allow-empty", "-m", "0: A commit of a side branch")
+	s.git("tag", "-a", "v0.0.3", "-m", "v0.0.3")
+	s.git("push", "-q", "origin", "v0.0.3")
+	s.git("checkout", "-q", "master")
+	s.git("branch", "-q", "-D", "side")
+	s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
+	refused("a tag whose commit is not in master", pin("0.0.3"), "is not in origin's master")
+	s.git("push", "-q", "origin", ":refs/tags/v0.0.3")
+	s.git("tag", "-d", "v0.0.3")
+	same("a refusal for a tag whose commit is not in master")
 
 	// The marketplace is at the release already.
 	s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
@@ -1483,7 +1566,7 @@ func TestReleasePinRefusals(t *testing.T) {
 	same("a second run of release-pin")
 	// The script by itself names the repository of origin's address in its
 	// call of gh, whatever GH_REPO the caller has.
-	if calls := string(must(os.ReadFile(filepath.Join(s.gh, "calls")))); strings.Count(calls, "\n") != 1 || !strings.HasPrefix(calls, "GH_REPO=example/tally api repos/example/tally/releases/tags/v0.0.1 ") {
+	if calls := string(must(os.ReadFile(filepath.Join(s.gh, "calls")))); strings.Count(calls, "\n") != 1 || !strings.HasPrefix(calls, "GH_REPO=appshapes/tally api repos/appshapes/tally/releases/tags/v0.0.1 ") {
 		t.Fatalf("the call of gh by release-pin by itself: %q", calls)
 	}
 	// A clone with no origin/master: one line, and no line of git's own.
@@ -1496,17 +1579,51 @@ func TestReleasePinRefusals(t *testing.T) {
 	s.git("fetch", "-q", "origin")
 	same("a refusal in a clone with no origin/master")
 
-	// A second release moves the marketplace on. It is then not moved back.
-	s.withSection("0.0.2")
-	if got := s.release("0.0.2"); got.code != 0 || ownLines(got.stderr) != "" {
+	// A master that is behind origin's, in a clone that does not know it
+	// yet: the script fetches origin's master before it compares.
+	s.git("commit", "-q", "--allow-empty", "-m", "0: A commit that this clone will not have")
+	s.git("push", "-q", "origin", "master")
+	s.git("reset", "-q", "--hard", head)
+	s.git("update-ref", "refs/remotes/origin/master", head)
+	refused("a master that is behind origin's", pin("0.0.1"), "master is not origin's master")
+	s.git("config", "remote.origin.pushurl", s.origin)
+	refused("an origin with a push address of its own", pin("0.0.1"), "origin has a push address of its own")
+	s.git("config", "--unset", "remote.origin.pushurl")
+	s.git("reset", "-q", "--hard", "origin/master")
+	// An origin that is another repository than the marketplace's.
+	another := "https://github.com/another/tally.git"
+	s.git("config", "url."+s.origin+".insteadOf", another)
+	s.git("remote", "set-url", "origin", another)
+	refused("an origin that is another repository", pin("0.0.1"), "origin is the repository another/tally, and the marketplace file names appshapes/tally")
+	s.git("remote", "set-url", "origin", originAddress)
+	s.git("config", "url."+s.origin+".insteadOf", originAddress)
+
+	// A second release, 0.0.5, moves the marketplace on.
+	s.withSection("0.0.5")
+	if got := s.release("0.0.5"); got.code != 0 || ownLines(got.stderr) != "" {
 		t.Fatalf("the second release: %+v", got)
 	}
-	second := s.git("rev-parse", "v0.0.2^{commit}")
+	second := s.git("rev-parse", "v0.0.5^{commit}")
 	if s.read(".claude-plugin/marketplace.json") != marketplaceFile(second) || second == released {
 		t.Fatalf("after the second release the marketplace is\n%s", s.read(".claude-plugin/marketplace.json"))
 	}
+	// The marketplace is never moved to a lower version. The tag of the
+	// release that the marketplace is at is not here: the script needs no
+	// tag of the clone, and reads that version from the commit's own
+	// plugin/bin/VERSION.
+	s.git("tag", "-d", "v0.0.5")
+	refused("a release of a lower version", pin("0.0.1"), "the marketplace is at the release 0.0.5, and 0.0.1 is a lower version")
+	// A lower version from a later commit: its commit comes after the
+	// marketplace's, and its version does not.
+	s.git("tag", "-a", "v0.0.4", "-m", "v0.0.4")
+	s.git("push", "-q", "origin", "v0.0.4")
+	refused("a lower version from a later commit", pin("0.0.4"), "the marketplace is at the release 0.0.5, and 0.0.4 is a lower version")
+	// And it is not moved back to a commit before: a tag of a higher
+	// version on the commit of the first release.
+	s.git("tag", "-a", "v0.0.6", "-m", "v0.0.6", released)
+	s.git("push", "-q", "origin", "v0.0.6")
 	before = s.state()
-	refused("a marketplace that would go back", pin("0.0.1"), "the marketplace is never moved back to a release before")
+	refused("a marketplace that would go back", pin("0.0.6"), "the marketplace is never moved back to a release before")
 	same("a refusal to move the marketplace back")
 }
 
@@ -1531,6 +1648,8 @@ func TestReleaseThatStoppedBeforeItsPin(t *testing.T) {
 	if err := os.Remove(filepath.Join(s.gh, "pin-push-fails")); err != nil {
 		t.Fatal(err)
 	}
+	// The tag is on origin and not here: the script asks origin for it.
+	s.git("tag", "-d", "v0.0.1")
 	// A commit comes to master after the release: the marketplace names the
 	// commit of the release's tag, and not the last commit of master.
 	s.git("commit", "-q", "--allow-empty", "-m", "0: A commit after the release")
@@ -1566,7 +1685,7 @@ func TestReleaseThatStoppedBeforeItsPin(t *testing.T) {
 	// marketplace at the release.
 	s.write(filepath.Join(s.gh, "pin-push-fails-after-the-commit"), "", 0o600)
 	pin := func() ran { return s.command([]string{"work_item=542"}, "sh", "scripts/release-pin.sh", "0.0.2") }
-	if got := pin(); got.code != 1 || got.stdout != "" || got.stderr != "release-pin: STOPPED: the commit that moves the marketplace to 0.0.2 is made and is not on origin: members stay on the release before. Push it with git push\n" {
+	if got := pin(); got.code != 1 || got.stdout != "" || got.stderr != "release-pin: STOPPED: make push failed. The commit that moves the marketplace to 0.0.2 is made, and origin's master does not have it, or origin does not answer: members stay on the release before. Look with git status, and push it with git push\n" {
 		t.Fatalf("a commit of the marketplace that is not pushed: %+v", got)
 	}
 	if s.read(".claude-plugin/marketplace.json") != marketplaceFile(second) || s.git("rev-parse", "HEAD^") != second || s.git("status", "--porcelain") != "" {
@@ -1578,5 +1697,186 @@ func TestReleaseThatStoppedBeforeItsPin(t *testing.T) {
 	s.git("push", "-q", "origin", "master")
 	if got := pin(); got != (ran{0, "release-pin: the marketplace is at 0.0.2 already (the commit " + second + "): nothing is changed\n", ""}) {
 		t.Fatalf("the same command after the push: %+v", got)
+	}
+}
+
+// A marketplace file that is no file of a release, with no line for a
+// commit: `release-pin` refuses, and the release says that the marketplace
+// is not moved.
+func TestReleasePinWithAMarketplaceFileThatIsNoReleases(t *testing.T) {
+	s := newScratch(t)
+	s.withSection("0.0.1")
+	if err := os.MkdirAll(filepath.Join(s.dir, ".claude-plugin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bad := "{\n  \"name\": \"tally\",\n  \"plugins\": [{\"name\": \"tally\", \"source\": \"./plugin\"}]\n}\n"
+	s.write(filepath.Join(s.dir, ".claude-plugin", "marketplace.json"), bad, 0o644)
+	s.git("add", "-A")
+	s.git("commit", "-q", "-m", "0: A marketplace file with a relative path")
+	s.git("push", "-q", "origin", "master")
+	s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
+	got := s.release("0.0.1")
+	if got.code != 1 || !strings.Contains(got.stderr, "release-pin: .claude-plugin/marketplace.json is not the file that a release writes: make check says what is wrong with it\n") ||
+		!strings.HasPrefix(ownLines(got.stderr), "release: STOPPED: the release v0.0.1 is published, and the marketplace is not moved") {
+		t.Fatalf("a release with a marketplace file that has no commit: %+v", got)
+	}
+	if s.read(".claude-plugin/marketplace.json") != bad || s.git("status", "--porcelain") != "" {
+		t.Fatalf("the marketplace file changed:\n%s", s.read(".claude-plugin/marketplace.json"))
+	}
+}
+
+// signalled starts a release that is no dry run, waits for a mark that a
+// stand-in writes when it holds the release, sends the signal to the
+// script's shell first and then to its group, and gives what the script
+// printed and its exit code, when no process of it is left.
+func (s *scratch) signalled(shell string, sig sent, mark string) ran {
+	s.t.Helper()
+	// Five minutes are a hang catcher and no bound: the release builds the
+	// four binaries before it comes to some of the marks.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	cmd := s.prepared(ctx, []string{"work_item=542"}, shell, "scripts/release.sh", "0.0.1")
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	run := startInAGroup(s.t, ctx, cancel, cmd)
+	until(s.t, "the release's stop at "+mark, func() bool { return exists(filepath.Join(s.gh, mark)) })
+	if err := syscall.Kill(run.group, sig.sig); err != nil {
+		s.t.Fatal(err)
+	}
+	if err := syscall.Kill(-run.group, sig.sig); err != nil {
+		s.t.Fatal(err)
+	}
+	got, late, _ := run.collect()
+	if late {
+		s.t.Fatalf("the release did not end after %s", sig.name)
+	}
+	run.untilEnded("the end of the release and of what it started")
+	return ran{got.code, out.String(), errOut.String()}
+}
+
+// A signal ends a release that is no dry run, in each shell of this machine
+// and for each of HUP, INT and TERM. In the build of line 2: the three
+// files go back, with a STOPPED line. At the push of the tag: the script
+// asks origin, which has no tag, takes the tag away here, and says so. In
+// each of the two the same command again makes the release. When origin
+// has the tag at the signal, the line says so and names `make release-pin`:
+// the tag stays, and `scripts/release-pin.sh` then moves the marketplace.
+func TestReleaseThatASignalEnds(t *testing.T) {
+	for _, shell := range shells() {
+		for _, sig := range theSignals(t, "HUP", "INT", "TERM") {
+			t.Run(filepath.Base(shell)+"/"+sig.name+"/the build", func(t *testing.T) {
+				s := newScratch(t)
+				s.withSection("0.0.1")
+				before := s.state()
+				s.write(filepath.Join(s.gh, "hold-cross"), "", 0o600)
+				got := s.signalled(shell, sig, "cross-called")
+				if own := ownLines(got.stderr); got.code != 1 || own != "release: STOPPED: a signal ended the release, before the release commit, and no tag is made. The version files and the checksums are as the commit has them. Mend what failed, and run the same command again\n" {
+					t.Fatalf("a signal in the build: %+v", got)
+				}
+				if after := s.state(); after != before || s.git("diff", "--cached", "--name-only") != "" {
+					t.Fatalf("a signal in the build changed the repository:\n%s\n----\n%s", before, after)
+				}
+				for _, mark := range []string{"hold-cross", "cross-called"} {
+					if err := os.Remove(filepath.Join(s.gh, mark)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
+				if got := s.release("0.0.1"); got.code != 0 || ownLines(got.stderr) != "" {
+					t.Fatalf("the same command again: %+v", got)
+				}
+			})
+			t.Run(filepath.Base(shell)+"/"+sig.name+"/the push of the tag", func(t *testing.T) {
+				s := newScratch(t)
+				s.withSection("0.0.1")
+				s.write(filepath.Join(s.gh, "hold-tag-push"), "", 0o600)
+				got := s.signalled(shell, sig, "tag-push-called")
+				if own := ownLines(got.stderr); got.code != 1 || own != "release: STOPPED: a signal ended the release at the push of the tag v0.0.1, and it is taken away here: origin has no tag, and nothing is published. Run the same command again\n" {
+					t.Fatalf("a signal at the push of the tag: %+v", got)
+				}
+				commit := s.git("rev-parse", "HEAD")
+				if s.git("tag", "-l") != "" || s.git("ls-remote", "--refs", "origin") != commit+"\trefs/heads/master" || s.git("log", "-1", "--format=%s") != "542: Release 0.0.1" {
+					t.Fatalf("after a signal at the push of the tag: the tags here %q, origin\n%s", s.git("tag", "-l"), s.git("ls-remote", "--refs", "origin"))
+				}
+				for _, mark := range []string{"hold-tag-push", "tag-push-called"} {
+					if err := os.Remove(filepath.Join(s.gh, mark)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
+				if got := s.release("0.0.1"); got.code != 0 || ownLines(got.stderr) != "" || s.git("ls-remote", "origin", "refs/tags/v0.0.1^{}") != commit+"\trefs/tags/v0.0.1^{}" {
+					t.Fatalf("the same command again: %+v", got)
+				}
+			})
+			t.Run(filepath.Base(shell)+"/"+sig.name+"/after the push of the tag", func(t *testing.T) {
+				s := newScratch(t)
+				s.withSection("0.0.1")
+				s.write(filepath.Join(s.gh, "hold-after-the-tag-push"), "", 0o600)
+				got := s.signalled(shell, sig, "tag-push-called")
+				if own := ownLines(got.stderr); got.code != 1 || own != "release: STOPPED: a signal ended the release, and origin has the tag v0.0.1 on the release commit: release.yml runs for it. When the release is published, run make release-pin version=0.0.1 work_item=542\n" {
+					t.Fatalf("a signal after the push of the tag: %+v", got)
+				}
+				commit := s.git("rev-parse", "HEAD")
+				if s.git("tag", "-l") != "v0.0.1" || s.git("ls-remote", "origin", "refs/tags/v0.0.1^{}") != commit+"\trefs/tags/v0.0.1^{}" {
+					t.Fatalf("after a signal after the push of the tag: the tags here %q, origin\n%s", s.git("tag", "-l"), s.git("ls-remote", "--refs", "origin"))
+				}
+				s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
+				if got := s.command([]string{"work_item=542"}, shell, "scripts/release-pin.sh", "0.0.1"); got.code != 0 || got.stderr != "" || s.read(".claude-plugin/marketplace.json") != marketplaceFile(commit) {
+					t.Fatalf("release-pin after the signal: %+v", got)
+				}
+			})
+		}
+	}
+}
+
+// A signal ends the release in its last line, in `release-pin`, in each
+// shell of this machine and for each of HUP, INT and TERM. The marketplace
+// file goes back to what the commit has, in the index and in the tree,
+// and each of the two scripts prints its stop's line. Then
+// `scripts/release-pin.sh` moves the marketplace.
+func TestReleasePinThatASignalEnds(t *testing.T) {
+	for _, shell := range shells() {
+		for _, sig := range theSignals(t, "HUP", "INT", "TERM") {
+			t.Run(filepath.Base(shell)+"/"+sig.name, func(t *testing.T) {
+				s := newScratch(t)
+				s.withSection("0.0.1")
+				s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
+				s.write(filepath.Join(s.gh, "hold-pin-push"), "", 0o600)
+				got := s.signalled(shell, sig, "pin-push-called")
+				if own := ownLines(got.stderr); got.code != 1 || own != "release: STOPPED: a signal ended the release in its last line, and the release v0.0.1 is published. The line of release-pin before this one says what it left. Run make release-pin version=0.0.1 work_item=542\n" ||
+					!strings.Contains(got.stderr, "release-pin: STOPPED: a signal ended release-pin, and the marketplace is not moved: members stay on the release before. .claude-plugin/marketplace.json is as the commit has it. Mend what failed, and run make release-pin version=0.0.1 work_item=542\n") {
+					t.Fatalf("a signal in release-pin: %+v", got)
+				}
+				released := s.git("rev-parse", "v0.0.1^{commit}")
+				if s.git("status", "--porcelain", "--untracked-files=all") != "" || s.git("diff", "--cached", "--name-only") != "" || exists(filepath.Join(s.dir, ".claude-plugin", "marketplace.json")) || s.git("rev-parse", "HEAD") != released {
+					t.Fatalf("after a signal in release-pin: status %q, staged %q", s.git("status", "--porcelain", "--untracked-files=all"), s.git("diff", "--cached", "--name-only"))
+				}
+				for _, mark := range []string{"hold-pin-push", "pin-push-called"} {
+					if err := os.Remove(filepath.Join(s.gh, mark)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if got := s.command([]string{"work_item=542"}, shell, "scripts/release-pin.sh", "0.0.1"); got.code != 0 || got.stderr != "" || s.read(".claude-plugin/marketplace.json") != marketplaceFile(released) {
+					t.Fatalf("release-pin after the signal: %+v", got)
+				}
+			})
+		}
+	}
+}
+
+// A push of the marketplace's commit that gives an error after origin took
+// the commit: `release-pin` asks origin, and its line says that the
+// marketplace is at the release. It does not say that origin has no commit.
+func TestReleasePinWhosePushFailsAfterOriginTookIt(t *testing.T) {
+	s := newScratch(t)
+	s.withSection("0.0.1")
+	s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
+	s.write(filepath.Join(s.gh, "pin-push-fails-after-the-push"), "", 0o600)
+	got := s.release("0.0.1")
+	if got.code != 1 || !strings.Contains(got.stderr, "release-pin: STOPPED: make push failed, after the commit that moves the marketplace to 0.0.1 came to origin: the marketplace is at 0.0.1, and members get the release\n") {
+		t.Fatalf("a push of the marketplace that fails after origin took it: %+v", got)
+	}
+	head, released := s.git("rev-parse", "HEAD"), s.git("rev-parse", "v0.0.1^{commit}")
+	if s.read(".claude-plugin/marketplace.json") != marketplaceFile(released) || s.git("ls-remote", "origin", "refs/heads/master") != head+"\trefs/heads/master" || s.git("status", "--porcelain") != "" {
+		t.Fatalf("after that stop: the file\n%s\norigin %q, HEAD %s", s.read(".claude-plugin/marketplace.json"), s.git("ls-remote", "origin", "refs/heads/master"), head)
 	}
 }

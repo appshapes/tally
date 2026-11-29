@@ -31,24 +31,9 @@ set -eu
 say() { printf 'release-ci: %s\n' "$1"; }
 die() { printf 'release-ci: %s\n' "$1" >&2; exit 1; }
 
-# origin_repo prints the GitHub repository that origin's address names, `<owner>/<name>`, or nothing. It reads
-# the address as the clone's configuration has it. Each call of `gh` gets that name: `gh` by itself takes a
-# repository from GH_REPO of the caller's environment, or from any remote of the clone.
-origin_repo() {
-  url=$(git config --get remote.origin.url 2>/dev/null) || return 0
-  case $url in
-    git@github.com:*) url=${url#git@github.com:} ;;
-    https://github.com/*) url=${url#https://github.com/} ;;
-    ssh://git@github.com/*) url=${url#ssh://git@github.com/} ;;
-    *) return 0 ;;
-  esac
-  url=${url%/}
-  url=${url%.git}
-  case $url in
-    ''|/*|*/|*/*/*|*[!A-Za-z0-9._/-]*) return 0 ;;
-    */*) printf '%s' "$url" ;;
-  esac
-}
+here=$(dirname "$0")
+# shellcheck source=scripts/release-lib.sh
+. "$here/release-lib.sh"
 
 workflow=ci.yml
 sha=${1:-}

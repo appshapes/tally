@@ -3,6 +3,17 @@
 - **Status:** Accepted
 - **Date:** 2026-11-29
 - **Supersedes:** none
+- **Corrected:** 2026-11-29: four statements of this record said more than is true, or were wrong. The
+  Decision section keeps its words, and this entry says what holds. "It makes that one request for each
+  version": it is one download, in which `curl` follows GitHub's answer to a second address. "It sends no
+  fact of the member or of a session": the download's address names the release's version, the machine's
+  system and its processor type; `curl` sends its own name and version; and GitHub sees the machine's
+  network address, as for each download. Nothing of a session goes out, no count, and no name of a member or
+  of a work item. "It runs the file only when its SHA-256 is the one that `plugin/bin/checksums.txt` of the
+  installed commit has for that name": the launcher checks the file when it fetches it; a binary that is in
+  its place already runs with no second check, and a developer's binary runs with none. "A ruleset for the
+  release tags" is not among the things that are still the owner's to do: the ruleset
+  `protect-release-tags` is there since 2026-11-27, as `docs/agent/repository/gates.md` says.
 
 ## Context
 

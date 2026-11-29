@@ -9,7 +9,9 @@
 #   1. It refuses, with one line, and changes nothing: a version that is no <n>.<n>.<n>, or that is 0.0.0; a
 #      tree that is not clean, untracked files too; a branch other than `master`; a `master` that is not
 #      origin's; a tag v<version> that is there, here or on origin; no section `## [<version>]` in
-#      CHANGELOG.md; no green run of ci.yml on the commit (a run in progress is waited for).
+#      CHANGELOG.md; no green run of ci.yml on the commit (a run in progress is waited for). And: an origin
+#      that is not the repository that the marketplace file names, or that has a push address of its own;
+#      and a version that is not higher than each release's tag of origin.
 #   2. It writes the version into plugin/bin/VERSION and plugin.json, builds the four binaries
 #      (`make cross version=<version>`), and writes plugin/bin/checksums.txt.
 #   3. `make push message="<work item>: Release <version>"`. It waits for a green run of ci.yml on that
@@ -27,7 +29,9 @@
 # printed, with what a run that is no dry run does, and the dry run goes on.
 #
 # A release that stopped (point 47, "A release that stopped"): the line that a stop prints begins
-# `release: STOPPED` and says which stop it is and what comes next.
+# `release: STOPPED` and says which stop it is and what comes next. A signal is a stop also: from line 2 on, a
+# run that is no dry run has a trap for HUP, INT and TERM, which puts the three files back before the release
+# commit, and asks origin for the tag when the tag is made here.
 #
 # Two numbers a caller or a test may set, in seconds: RELEASE_PUBLISH_WAIT_SECONDS (how long line 5 waits,
 # 1800) and RELEASE_CI_POLL_SECONDS (15), which `scripts/release-ci-check.sh` reads also.
@@ -40,6 +44,8 @@ say() { printf 'release: %s\n' "$1"; }
 die() { printf 'release: %s\n' "$1" >&2; exit 1; }
 
 here=$(dirname "$0")
+# shellcheck source=scripts/release-lib.sh
+. "$here/release-lib.sh"
 plugin_json=plugin/.claude-plugin/plugin.json
 version_file=plugin/bin/VERSION
 committed=plugin/bin/checksums.txt
@@ -57,27 +63,10 @@ refuse() {
   say "DRY_RUN=1: a run that is no dry run refuses here: $1"
 }
 
-# origin_repo prints the GitHub repository that origin's address names, `<owner>/<name>`, or nothing. It reads
-# the address as the clone's configuration has it. Each call of `gh` gets that name: `gh` by itself takes a
-# repository from GH_REPO of the caller's environment, or from any remote of the clone.
-origin_repo() {
-  url=$(git config --get remote.origin.url 2>/dev/null) || return 0
-  case $url in
-    git@github.com:*) url=${url#git@github.com:} ;;
-    https://github.com/*) url=${url#https://github.com/} ;;
-    ssh://git@github.com/*) url=${url#ssh://git@github.com/} ;;
-    *) return 0 ;;
-  esac
-  url=${url%/}
-  url=${url%.git}
-  case $url in
-    ''|/*|*/|*/*/*|*[!A-Za-z0-9._/-]*) return 0 ;;
-    */*) printf '%s' "$url" ;;
-  esac
-}
-
 # back puts the two version files and the checksums back as the commit has them, in the index and in the tree.
 back() {
+  # A signal can come between the write of plugin.json and the end of its copy from before the write.
+  rm -f "$plugin_json.bak"
   git checkout HEAD -- "$version_file" "$plugin_json" "$committed" 2>/dev/null
 }
 
@@ -122,6 +111,12 @@ done
 git rev-parse --git-dir >/dev/null 2>&1 || die "this is no git repository"
 repo=$(origin_repo)
 [ -n "$repo" ] || refuse "origin's address names no GitHub repository (git config remote.origin.url): a release reads the runs and the release there"
+# A push address of its own would send each push to another place than the repository that the script reads.
+[ -z "$(git config --get remote.origin.pushurl 2>/dev/null)" ] || refuse "origin has a push address of its own (git config remote.origin.pushurl): a release pushes to the repository that it reads"
+# The marketplace file names one repository, and a release is made from a clone of it.
+if [ -n "$repo" ] && [ "$repo" != "$marketplace_repo" ]; then
+  refuse "origin is the repository $repo, and the marketplace file names $marketplace_repo: a release is made from a clone of that repository only"
+fi
 GH_REPO=$repo
 export GH_REPO
 
@@ -141,6 +136,10 @@ fi
 if git rev-parse --quiet --verify "refs/tags/v$v" >/dev/null; then
   refuse "the tag v$v is there already: a release tag is never changed, so the next release is the next version"
 fi
+# Each release has a higher version than each release before it: a member's Claude Code finds an update by a
+# higher version alone. After the fetch above, the tags of this clone are origin's.
+above=$(release_above "$v")
+[ -z "$above" ] || refuse "the version $v is not higher than the release $above: each release has a higher version than the releases before it"
 # The heading's own text at the start of a line, and no pattern: in a pattern a dot stands for any character.
 awk -v heading="## [$v]" 'index($0, heading) == 1 { found = 1 } END { exit !found }' CHANGELOG.md || refuse "CHANGELOG.md has no section '## [$v]': write the release's section first"
 start=$(git rev-parse HEAD)
@@ -200,6 +199,55 @@ if [ "$dry_run" = 1 ]; then
   exit 0
 fi
 
+# tag_on_origin asks origin for the commit of the tag v<version>, into $tag_commit: the commit; nothing, when
+# origin has no such tag; or `unknown`, when origin does not answer. An annotated tag has a second line on
+# origin, with `^{}` at its name's end, which names the tag's commit.
+tag_on_origin() {
+  if on_origin=$(git ls-remote origin "refs/tags/v$v" "refs/tags/v$v^{}" 2>/dev/null); then
+    tag_commit=$(printf '%s\n' "$on_origin" | awk 'index($2, "^{}") { print $1 }')
+    [ -n "$tag_commit" ] || tag_commit=$(printf '%s\n' "$on_origin" | awk 'NR == 1 { print $1 }')
+  else
+    tag_commit=unknown
+  fi
+}
+
+# tag_not_on_the_release_commit <what happened>: the stop for a tag that is not on origin's release commit.
+# In each case the tag is taken away here, so that this clone has no tag that origin does not have.
+tag_not_on_the_release_commit() {
+  git tag -d "v$v" >/dev/null 2>&1 || true
+  case $tag_commit in
+    unknown) die "STOPPED: $1, and origin does not answer: the tag's state on origin is not known, and the tag is taken away here. Look with git ls-remote origin refs/tags/v$v. When origin has no such tag, run the same command again. When origin has it, release.yml runs for it: look at that run" ;;
+    '') die "STOPPED: $1, and it is taken away here: origin has no tag, and nothing is published. Run the same command again" ;;
+    *) die "STOPPED: $1: origin has a tag v$v on the commit $tag_commit, and the release commit is $release_commit. This run did not make that tag, and the tag is taken away here. A release tag is never changed: the next try is the next version" ;;
+  esac
+}
+
+# on_signal: a signal ended a run that is no dry run, from line 2 on. The shell ignores a second signal, and
+# says where the release stood and what comes next. $phase is the line that the release was in.
+phase=files
+on_signal() {
+  trap '' HUP INT TERM
+  case $phase in
+    files)
+      if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+        stop_before_the_commit "a signal ended the release"
+      fi
+      [ "$(git rev-parse HEAD)" != "$start" ] || die "STOPPED: a signal ended the release before it changed a file, and no tag is made. Run the same command again"
+      die "STOPPED: a signal ended the release after its release commit was made, and no tag is made. Look with git status whether origin has the commit, push it when origin has not, and run the same command again" ;;
+    run)
+      die "STOPPED: a signal ended the release in its wait for ci.yml's run on the release commit, and no tag is made. Run the same command again" ;;
+    tag)
+      tag_on_origin
+      [ "$tag_commit" != "$release_commit" ] || die "STOPPED: a signal ended the release, and origin has the tag v$v on the release commit: release.yml runs for it. When the release is published, run make release-pin version=$v work_item=$work_item"
+      tag_not_on_the_release_commit "a signal ended the release at the push of the tag v$v" ;;
+    publish)
+      die "STOPPED: a signal ended the release in its wait for release.yml, and the tag v$v is pushed. When the release is published, run make release-pin version=$v work_item=$work_item" ;;
+    *)
+      die "STOPPED: a signal ended the release in its last line, and the release v$v is published. The line of release-pin before this one says what it left. Run make release-pin version=$v work_item=$work_item" ;;
+  esac
+}
+trap 'on_signal' HUP INT TERM
+
 # ---- 2. the version, the binaries, the checksums -------------------------------------------------------------
 # A failure from here to the release commit puts the three files back, and says so: `set -e` alone would end
 # the script with no line of its own, and with a tree that the next run refuses.
@@ -225,35 +273,23 @@ else
   say "3. nothing to commit: this commit holds the release $v already, and origin has it"
 fi
 release_commit=$(git rev-parse HEAD)
+phase=run
 ci_green "$release_commit" || die "STOPPED: the run of ci.yml on the release commit is not green, and no tag is made ($ci_said). For a test that fails now and then: run the job again, and then this command again. For a fault: take the release commit back with git revert and make push, mend the fault, and release again under the same version"
 say "3. ci.yml is green on the release commit $release_commit"
 
 # ---- 4. the tag ----------------------------------------------------------------------------------------------
+phase=tag
 git tag -a "v$v" -m "v$v" "$release_commit"
 if ! git push origin "v$v"; then
-  # The push failed, or its answer was lost: origin says which. An annotated tag has a second line on origin,
-  # with `^{}` at its name's end, which names the tag's commit.
-  if on_origin=$(git ls-remote origin "refs/tags/v$v" "refs/tags/v$v^{}" 2>/dev/null); then
-    tag_commit=$(printf '%s\n' "$on_origin" | awk 'index($2, "^{}") { print $1 }')
-    [ -n "$tag_commit" ] || tag_commit=$(printf '%s\n' "$on_origin" | awk 'NR == 1 { print $1 }')
+  # The push failed, or its answer was lost: origin says which.
+  tag_on_origin
+  if [ "$tag_commit" = "$release_commit" ]; then
+    say "4. the push of the tag v$v gave an error, and origin has the tag on the release commit: the release goes on"
   else
-    tag_commit=unknown
+    tag_not_on_the_release_commit "the tag v$v could not be pushed"
   fi
-  case $tag_commit in
-    "$release_commit")
-      say "4. the push of the tag v$v gave an error, and origin has the tag on the release commit: the release goes on" ;;
-    unknown)
-      git tag -d "v$v" >/dev/null
-      die "STOPPED: the tag v$v could not be pushed, and origin does not answer: the tag's state on origin is not known, and the tag is taken away here. Look with git ls-remote origin refs/tags/v$v. When origin has no such tag, run the same command again. When origin has it, release.yml runs for it: look at that run" ;;
-    '')
-      # The tag is here and not on origin: it goes away here, so that the same command can run again.
-      git tag -d "v$v" >/dev/null
-      die "STOPPED: the tag v$v could not be pushed, and it is taken away here: origin has no tag, and nothing is published. Run the same command again" ;;
-    *)
-      git tag -d "v$v" >/dev/null
-      die "STOPPED: the tag v$v could not be pushed: origin has a tag v$v on the commit $tag_commit, and the release commit is $release_commit. This run did not make that tag, and the tag is taken away here. A release tag is never changed: the next try is the next version" ;;
-  esac
 fi
+phase=publish
 say "4. the tag v$v is pushed: release.yml builds the binaries again, holds them to $committed, and publishes"
 
 # ---- 5. the release is published -----------------------------------------------------------------------------
@@ -277,6 +313,8 @@ done
 say "5. the release v$v is published with its five files"
 
 # ---- 6. the marketplace ----------------------------------------------------------------------------------------
+phase=pin
 # The line of release-pin comes first, and says why it stopped and what mends it.
 work_item=$work_item sh "$here/release-pin.sh" "$v" || die "STOPPED: the release v$v is published, and the marketplace is not moved: members stay on the release before. The line of release-pin before this one says why. When that is mended, run make release-pin version=$v work_item=$work_item"
+trap - HUP INT TERM
 say "6. the marketplace is at $v: the release is done"

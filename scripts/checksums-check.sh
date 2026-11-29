@@ -3,7 +3,8 @@
 #
 # Holds the files that name a release to one release (the plan's point 47, "`make checksums-check`"):
 # plugin/bin/VERSION, plugin/.claude-plugin/plugin.json, plugin/bin/checksums.txt and, when it is there, the
-# marketplace file. The launcher trusts the checksums file: it runs only a binary that matches a line of it.
+# marketplace file. The launcher trusts the checksums file: when it fetches a binary, it keeps the file only
+# when it matches a line of it. A binary that is in its place already runs with no second check.
 # And a member's install takes the plugin's files from the commit that the marketplace file names.
 #
 #   1. VERSION and plugin.json hold one version.
@@ -89,8 +90,8 @@ if [ -e "$market" ] || [ -L "$market" ]; then
   cmp -s "$of_form" "$market" || die "$form"
   # The sha of an annotated tag's own object is no commit, and `--points-at` takes it also.
   [ "$(git cat-file -t "$sha" 2>/dev/null)" = commit ] || die "$market names $sha, which is no commit that this clone has: only a release writes that file. If the release is made, fetch origin: git fetch --tags origin"
-  # Only a tag of a release: v<n>.<n>.<n>.
-  tags=$(git tag -l 'v*' --points-at "$sha" 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$') || tags=
+  # Only a tag of a release: v<n>.<n>.<n>, and never v0.0.0, which is the version of no release.
+  tags=$(git tag -l 'v*' --points-at "$sha" 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -Fxv v0.0.0) || tags=
   [ -n "$tags" ] || die "$market names the commit $sha, and no tag v* that this clone knows is on that commit: only a release writes that file. If the release is made, fetch the tags: git fetch --tags origin"
   if ! printf '%s\n' "$tags" | grep -Fxq "$tag"; then
     at=$(printf '%s\n' "$tags" | head -n 1)

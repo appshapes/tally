@@ -32,9 +32,16 @@ Then start a new Claude Code session. A session that runs already does not have 
 - **What you get.** The plugin's files of the last release, and nothing that this repository holds since.
 - **What the launcher fetches, and from where.** The plugin has no binary in it. Its launcher, a small `sh`
   script, fetches the release's binary for your machine from this repository's releases on GitHub, with
-  `curl`. It checks the file against the checksums that the plugin holds, and runs only a file that
-  matches. It makes that one request for each version, and one more only after a fetch that did not put the
-  binary in its place. It sends no fact of you or of a session.
+  `curl`: one file, for `arm64` or `amd64`. It makes that one download for each version, and one more only
+  after a fetch that did not put the binary in its place. In a download, `curl` follows GitHub's answer to
+  a second address.
+- **When the file is checked.** The launcher checks the file when it fetches it, with `shasum` or
+  `sha256sum`, against the checksums that the plugin holds, and keeps only a file that matches. A binary
+  that is in its place already runs with no second check.
+- **What goes out, and what does not.** The download's address names the release's version, your machine's
+  system and its processor type. `curl` sends its own name and version. GitHub sees your machine's network
+  address, as for each download. Nothing of a session goes out, no count, and no name of a member or of a
+  work item.
 - **The first session after an install or an update** fetches the binary at its start, in the background,
   and does not wait for it. It counts from the first prompt that comes when the binary is there: that is its
   first prompt, but for a fetch that is slower than the member.

@@ -10,7 +10,10 @@
 # is clean, untracked files too; the branch is `master`, and it is origin's; the tag v<version> is on origin,
 # with its commit in `master`; and the release v<version> is published with its five files. It also refuses
 # to move the marketplace back: when the file names a commit already, the release's commit is that commit
-# or one that comes after it.
+# or one that comes after it. And it refuses a version that is lower than the version of the marketplace's
+# commit, and an origin that is not the repository that the marketplace file names.
+#
+# A signal that ends it puts the marketplace file back as the commit has it, and says so.
 #
 # The pin is written by a commit that comes after the release, because a commit cannot name itself. Until
 # that commit is on `master`, members stay on the release before.
@@ -25,28 +28,11 @@ say() { printf 'release-pin: %s\n' "$1"; }
 die() { printf 'release-pin: %s\n' "$1" >&2; exit 1; }
 
 here=$(dirname "$0")
+# shellcheck source=scripts/release-lib.sh
+. "$here/release-lib.sh"
 market=.claude-plugin/marketplace.json
 v=${1:-}
 work_item=${work_item:-}
-
-# origin_repo prints the GitHub repository that origin's address names, `<owner>/<name>`, or nothing. It reads
-# the address as the clone's configuration has it. Each call of `gh` gets that name: `gh` by itself takes a
-# repository from GH_REPO of the caller's environment, or from any remote of the clone.
-origin_repo() {
-  url=$(git config --get remote.origin.url 2>/dev/null) || return 0
-  case $url in
-    git@github.com:*) url=${url#git@github.com:} ;;
-    https://github.com/*) url=${url#https://github.com/} ;;
-    ssh://git@github.com/*) url=${url#ssh://git@github.com/} ;;
-    *) return 0 ;;
-  esac
-  url=${url%/}
-  url=${url%.git}
-  case $url in
-    ''|/*|*/|*/*/*|*[!A-Za-z0-9._/-]*) return 0 ;;
-    */*) printf '%s' "$url" ;;
-  esac
-}
 
 # ---- the refusals ---------------------------------------------------------------------------------------------
 why=$(sh "$here/release-version.sh" "$v" 2>&1) || die "$why (usage: make release-pin version=<n>.<n>.<n> work_item=<n>)"
@@ -59,6 +45,9 @@ done
 git rev-parse --git-dir >/dev/null 2>&1 || die "this is no git repository"
 repo=$(origin_repo)
 [ -n "$repo" ] || die "origin's address names no GitHub repository (git config remote.origin.url): the release is read there"
+[ "$repo" = "$marketplace_repo" ] || die "origin is the repository $repo, and the marketplace file names $marketplace_repo: the marketplace is moved from a clone of that repository only"
+# A push address of its own would send each push to another place than the repository that the script reads.
+[ -z "$(git config --get remote.origin.pushurl 2>/dev/null)" ] || die "origin has a push address of its own (git config remote.origin.pushurl): a release pushes to the repository that it reads"
 GH_REPO=$repo
 export GH_REPO
 command -v gh >/dev/null 2>&1 || die "gh is not on PATH: the release is read with it, logged in"
@@ -67,8 +56,8 @@ command -v gh >/dev/null 2>&1 || die "gh is not on PATH: the release is read wit
 branch=$(git branch --show-current)
 [ "$branch" = master ] || die "the marketplace is moved on master, and this is the branch '$branch'"
 # git's own lines stay out: a refusal is one line.
+# This is the script's one fetch. It needs no tag of this clone: it asks origin for the tag below.
 git fetch --quiet origin master 2>/dev/null || die "cannot fetch origin's master"
-git fetch --quiet --tags origin 2>/dev/null || die "cannot fetch origin's tags: origin does not answer, or a tag here is on another commit than origin's tag of that name (git fetch --tags origin says which)"
 theirs=$(git rev-parse --quiet --verify origin/master 2>/dev/null) || die "this clone has no origin/master to hold master to"
 [ "$(git rev-parse HEAD)" = "$theirs" ] || die "master is not origin's master: pull or push first"
 
@@ -92,6 +81,12 @@ if [ -f "$market" ]; then
   case $now in
     ''|*[!0-9a-f]*) die "$market is not the file that a release writes: make check says what is wrong with it" ;;
   esac
+  # The version of the marketplace's commit is the one that its own plugin/bin/VERSION holds. A lower
+  # version, also from a later commit, is no release to move to: a member's Claude Code finds an update by a
+  # higher version alone, so each member would stay where they are.
+  at=$(git show "$now:plugin/bin/VERSION" 2>/dev/null) || at=
+  sh "$here/release-version.sh" "$at" 2>/dev/null || die "$market names the commit $now, which this clone does not have, or whose plugin/bin/VERSION holds no version of a release: make check says what is wrong with it"
+  ! higher "$at" "$v" || die "the marketplace is at the release $at, and $v is a lower version: the marketplace is never moved to a lower version"
   git merge-base --is-ancestor "$now" "$commit" 2>/dev/null || die "the marketplace names the commit $now, and the commit of the tag v$v, $commit, does not come after it: the marketplace is never moved back to a release before"
 fi
 
@@ -101,16 +96,39 @@ if [ -f "$market" ] && [ "$(cat "$market")" = "$want" ]; then
   say "the marketplace is at $v already (the commit $commit): nothing is changed"
   exit 0
 fi
-mkdir -p "$(dirname "$market")" || die "cannot make the directory of $market"
-printf '%s\n' "$want" > "$market" || die "cannot write $market"
-if ! make push message="$work_item: Point the marketplace at $v"; then
+# back puts the marketplace file back to what the commit holds, in the index and in the tree. A file that the
+# commit does not have is taken away.
+back() {
+  git rm --quiet --cached --force --ignore-unmatch "$market" >/dev/null 2>&1 || true
+  git checkout HEAD -- "$market" 2>/dev/null || rm -f "$market"
+}
+
+# stopped <what stopped it>: the file is written, and its commit is made or it is not. A tree that is not
+# clean has no commit of it.
+stopped() {
   if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
-    # No commit is made: the file goes back to what the commit holds, in the index and in the tree. A file
-    # that the commit does not have is taken away.
-    git rm --quiet --cached --force --ignore-unmatch "$market" >/dev/null 2>&1 || true
-    git checkout HEAD -- "$market" 2>/dev/null || rm -f "$market"
-    die "STOPPED: make push failed, and the marketplace is not moved: members stay on the release before. $market is as the commit has it. Mend what failed, and run make release-pin version=$v work_item=$work_item"
+    back
+    die "STOPPED: $1, and the marketplace is not moved: members stay on the release before. $market is as the commit has it. Mend what failed, and run make release-pin version=$v work_item=$work_item"
   fi
-  die "STOPPED: the commit that moves the marketplace to $v is made and is not on origin: members stay on the release before. Push it with git push"
-fi
+  # The commit is made. Origin says whether it has it: a push can come to its end after a signal, or
+  # after an error.
+  if git fetch --quiet origin master 2>/dev/null && [ "$(git rev-parse HEAD)" = "$(git rev-parse --quiet --verify origin/master 2>/dev/null)" ]; then
+    die "STOPPED: $1, after the commit that moves the marketplace to $v came to origin: the marketplace is at $v, and members get the release"
+  fi
+  die "STOPPED: $1. The commit that moves the marketplace to $v is made, and origin's master does not have it, or origin does not answer: members stay on the release before. Look with git status, and push it with git push"
+}
+
+# A signal from here on: the shell ignores a second one, and says what the first one left.
+on_signal() {
+  trap '' HUP INT TERM
+  if [ "$(git rev-parse HEAD)" = "$theirs" ] && [ -z "$(git status --porcelain --untracked-files=normal)" ]; then
+    die "STOPPED: a signal ended release-pin before it changed a file: the marketplace is not moved. Run make release-pin version=$v work_item=$work_item"
+  fi
+  stopped "a signal ended release-pin"
+}
+trap 'on_signal' HUP INT TERM
+mkdir -p "$(dirname "$market")" || die "cannot make the directory of $market"
+printf '%s\n' "$want" > "$market" || stopped "$market could not be written"
+make push message="$work_item: Point the marketplace at $v" || stopped "make push failed"
+trap - HUP INT TERM
 say "the marketplace is at $v (the commit $commit): from now on members get the release"

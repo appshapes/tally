@@ -25,7 +25,7 @@ required := .brigade.json .context/plans/tally-execution-log.md .context/plans/t
 override sha256 := $(if $(shell command -v sha256sum),sha256sum,shasum -a 256)
 
 # The repository's own shell scripts: `make check` runs `sh -n` and shellcheck on each.
-shell_scripts := scripts/checksums-check.sh scripts/marketplace.sh scripts/release-ci-check.sh scripts/release-pin.sh scripts/release-version.sh scripts/release.sh
+shell_scripts := scripts/checksums-check.sh scripts/marketplace.sh scripts/release-ci-check.sh scripts/release-lib.sh scripts/release-pin.sh scripts/release-version.sh scripts/release.sh
 
 # ========== Help ==========
 
@@ -43,7 +43,7 @@ check: ## The gate: the rule files, the plan and the decisions are in place, eve
 	@command -v shellcheck >/dev/null 2>&1 || { echo "check: shellcheck is not on PATH; it checks the launcher" >&2; exit 1; }
 	sh -n plugin/bin/tally
 	shellcheck -s sh plugin/bin/tally
-	@for f in $(shell_scripts); do sh -n "$$f" && shellcheck -s sh "$$f" || exit 1; done
+	@for f in $(shell_scripts); do sh -n "$$f" && shellcheck -x -s sh "$$f" || exit 1; done
 	@sh scripts/checksums-check.sh
 	go vet ./...
 	go test -race ./...
