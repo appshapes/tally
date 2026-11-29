@@ -15,17 +15,61 @@ word.
 - How it is built, step by step: [the plan](.context/plans/tally-plan.md).
 - An agent starts at [CLAUDE.md](CLAUDE.md), or at [AGENTS.md](AGENTS.md) in a harness that reads no imports.
 
+## Install
+
+A member installs Tally from this repository's own marketplace. This holds from the first release on: until
+then nothing here can be installed, and a member uses a checkout (the next section).
+
+In a terminal, on macOS or Linux:
+
+```sh
+claude plugin marketplace add appshapes/tally
+claude plugin install tally@tally
+```
+
+Then start a new Claude Code session. A session that runs already does not have the plugin.
+
+- **What you get.** The plugin's files of the last release, and nothing that this repository holds since.
+- **What the launcher fetches, and from where.** The plugin has no binary in it. Its launcher, a small `sh`
+  script, fetches the release's binary for your machine from this repository's releases on GitHub, with
+  `curl`. It checks the file against the checksums that the plugin holds, and runs only a file that
+  matches. It makes that one request for each version, and one more only after a fetch that did not put the
+  binary in its place. It sends no fact of you or of a session.
+- **The first session after an install or an update** fetches the binary at its start, in the background,
+  and does not wait for it. It counts from the first prompt that comes when the binary is there: that is its
+  first prompt, but for a fetch that is slower than the member.
+- **What it needs.** macOS or Linux, and `curl`, which a plain Linux may not have. Windows has no Tally.
+- **To see that it runs.** In a new session, `tally version` prints `tally` and the version. When Tally does
+  not run, the command prints one line that begins `tally: ` and says why.
+- **When Claude Code asks you to allow a `tally` command**, you can allow them all (`Bash(tally *)`), so
+  that no `tally` command waits for you.
+- **To update:** `claude plugin marketplace update tally`, then `claude plugin update tally@tally`, then a
+  new session. An update comes with a release, and with nothing else.
+- **To remove it:** `claude plugin uninstall tally@tally`, then `claude plugin marketplace remove tally`.
+  The binary of each version that was installed stays in `~/.local/state/tally/bin`, in a directory of its
+  own, until you remove it. What Tally counted stays in `~/.local/state/tally/` also.
+
+Three limits that a member meets:
+
+- **A checkout that is not joined to its team** gets no answer from Brigade. The sums of its sessions then
+  have no id of a work item, and a report adds them by number alone.
+- **The groups need a session.** `tally report --by roadmap` and `--by tag` read the board of the session's
+  team. Outside a session they print the rows with no groups, and say so.
+- **Not every session has a total of Claude Code's own.** A session has none while it runs, when it ended
+  with no record, and when Tally did not count it from its start. A report says how many have none.
+
 ## Use it from a checkout of this repository
 
-Tally is not released, so a member uses it from a checkout, in Claude Code on macOS or Linux, with Go on the
-machine:
+A developer uses Tally from a checkout, in Claude Code on macOS or Linux, with Go on the machine. Until the
+first release, a member does also:
 
 ```sh
 make plugin-dev
 ```
 
 This builds `bin/tally`, points the plugin's launcher at it, and starts Claude Code with the plugin of the
-checkout. `make dev-off` takes the pointer away again. The session then counts
+checkout. `make dev-on` does the first two alone, for a session that is started another way, and
+`make dev-off` takes the pointer away again. The session then counts
 its turns by itself, and its model runs the first four of these commands when it takes a work item or
 stops work on one; a member can type each of them too:
 

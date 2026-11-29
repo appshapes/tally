@@ -7,7 +7,10 @@ A change to any rule here is the owner's alone.
   `brigade sessions`, on the board's page or in a Brigade skill. It calls the `brigade` command line as
   released, and it works without Brigade: a work item is then a number the session names.
 - **A team that does not install it incurs nothing**, and an installed Tally runs only when a hook runs: no
-  timer, no watcher, no background process. An idle session runs none of its code.
+  timer, no watcher, and no background process but one. When the hook of a session's start runs and the
+  release's binary is not yet on the machine, the launcher fetches it in the background. Once the binary is
+  there, nothing of Tally runs in the background. An idle session runs none of its code, but for that one
+  fetch.
 - **A session can work on several work items at once.**
 - **It keeps numbers that are added to.** For each work item, the time spent and the tokens are sums. No start
   time, no stop time and no span is kept. Idle time is not work: only the time of a turn counts.

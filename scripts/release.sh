@@ -17,8 +17,10 @@
 #      nothing and goes on from the wait.
 #   4. `git tag -a v<version> -m v<version>` on that commit, and `git push origin v<version>`.
 #   5. It waits until release.yml has published the release.
-#   6. The marketplace file: the plan's Step 5c. It is not built. So a run that is no dry run refuses in
-#      line 1, after every other refusal: no release is cut before the marketplace's step is there.
+#   6. It writes the marketplace file with that commit, and
+#      `make push message="<work item>: Point the marketplace at <version>"`: `scripts/release-pin.sh`. From
+#      then on members get the release. `make release-pin version=<version> work_item=<n>` is this line by
+#      itself, for a release that stopped before it.
 #
 # With DRY_RUN=1 it does line 2 in a copy of the tree, prints the checksums, and prints lines 3 to 6. It reads
 # nothing of the network and changes nothing in the tree. A refusal of line 1 that a look at this clone gives is
@@ -30,7 +32,8 @@
 # Two numbers a caller or a test may set, in seconds: RELEASE_PUBLISH_WAIT_SECONDS (how long line 5 waits,
 # 1800) and RELEASE_CI_POLL_SECONDS (15), which `scripts/release-ci-check.sh` reads also.
 #
-# Every line it prints of its own begins `release: `. POSIX sh.
+# Every line it prints of its own begins `release: `. The lines of its line 6 are those of
+# `scripts/release-pin.sh`, and begin `release-pin: `. POSIX sh.
 set -eu
 
 say() { printf 'release: %s\n' "$1"; }
@@ -131,8 +134,9 @@ else
   # git's own lines stay out: a refusal is one line. Every tag of origin is here after the second fetch, so
   # the look for the tag below finds a tag that is here or on origin.
   git fetch --quiet origin master 2>/dev/null || die "cannot fetch origin's master"
-  git fetch --quiet --tags origin 2>/dev/null || die "cannot fetch origin's tags"
-  [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)" ] || die "master is not origin's master: pull or push first, so that ci.yml has a run of the commit this release starts from"
+  git fetch --quiet --tags origin 2>/dev/null || die "cannot fetch origin's tags: origin does not answer, or a tag here is on another commit than origin's tag of that name (  git fetch --tags origin says which)"
+  theirs=$(git rev-parse --quiet --verify origin/master 2>/dev/null) || die "this clone has no origin/master to hold master to"
+  [ "$(git rev-parse HEAD)" = "$theirs" ] || die "master is not origin's master: pull or push first, so that ci.yml has a run of the commit this release starts from"
 fi
 if git rev-parse --quiet --verify "refs/tags/v$v" >/dev/null; then
   refuse "the tag v$v is there already: a release tag is never changed, so the next release is the next version"
@@ -145,12 +149,6 @@ if [ "$dry_run" = 1 ]; then
 else
   ci_green "$start" || die "no green run of ci.yml on the commit this release starts from, and nothing is changed: $ci_said"
 fi
-# step-5c-takes-this-out: begin
-if [ "$dry_run" = 0 ]; then
-  die "the marketplace's step is not built (Step 5c of the plan): no release is cut before it, and nothing is changed. DRY_RUN=1 shows what a release does"
-fi
-# step-5c-takes-this-out: end
-
 # ---- with DRY_RUN=1: line 2 in a copy of the tree, and lines 3 to 6 as text ----------------------------------
 if [ "$dry_run" = 1 ]; then
   work=$(mktemp -d "${TMPDIR:-/tmp}/tally-release-dry-run.XXXXXX") || die "cannot make a directory for the copy of the tree"
@@ -193,7 +191,11 @@ if [ "$dry_run" = 1 ]; then
   say "DRY_RUN=1: 3. make push message=\"$work_item: Release $v\", and a wait for a green run of ci.yml on that commit"
   say "DRY_RUN=1: 4. git tag -a v$v -m v$v on that commit, and git push origin v$v"
   say "DRY_RUN=1: 5. a wait until release.yml has published the release v$v with its five files"
-  say "DRY_RUN=1: 6. the marketplace file with that commit, and make push message=\"$work_item: Point the marketplace at $v\" (Step 5c of the plan: not built)"
+  say "DRY_RUN=1: 6. make push message=\"$work_item: Point the marketplace at $v\", with this file as .claude-plugin/marketplace.json, where the sha is that commit's:"
+  # The form of the file, from the script that writes it: the commit of a release is not known in a dry run.
+  # No pipe from the script: a pipe hides the failure of its left side.
+  form=$(sh "$here/marketplace.sh" 0000000000000000000000000000000000000000) || die "DRY_RUN=1: cannot make the marketplace file's form"
+  printf '%s\n' "$form" | sed 's/0000000000000000000000000000000000000000/<the commit of the release>/'
   say "DRY_RUN=1: nothing is changed in the tree, and no tag is made"
   exit 0
 fi
@@ -273,3 +275,8 @@ while :; do
   waited=$((waited + poll))
 done
 say "5. the release v$v is published with its five files"
+
+# ---- 6. the marketplace ----------------------------------------------------------------------------------------
+# The line of release-pin comes first, and says why it stopped and what mends it.
+work_item=$work_item sh "$here/release-pin.sh" "$v" || die "STOPPED: the release v$v is published, and the marketplace is not moved: members stay on the release before. The line of release-pin before this one says why. When that is mended, run make release-pin version=$v work_item=$work_item"
+say "6. the marketplace is at $v: the release is done"

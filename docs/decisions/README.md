@@ -19,3 +19,4 @@ next number and listed below, in the same change as the code, the rule or the pa
 - [0004. Read the board's listing and roadmap for a report in groups](0004-read-the-board-for-a-report-in-groups.md)
 - [0005. Show the board's counts in a report, marked as the board's](0005-show-the-boards-counts-in-a-report.md)
 - [0006. Keep Claude Code's own total for a session, and show it beside the counts](0006-keep-claude-codes-own-total-for-a-session.md)
+- [0007. Release Tally through a marketplace of its own that pins the plugin to the release's commit](0007-release-through-a-marketplace-that-pins-the-plugin-to-the-releases-commit.md)

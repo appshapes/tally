@@ -25,7 +25,7 @@ required := .brigade.json .context/plans/tally-execution-log.md .context/plans/t
 override sha256 := $(if $(shell command -v sha256sum),sha256sum,shasum -a 256)
 
 # The repository's own shell scripts: `make check` runs `sh -n` and shellcheck on each.
-shell_scripts := scripts/checksums-check.sh scripts/release-ci-check.sh scripts/release-version.sh scripts/release.sh
+shell_scripts := scripts/checksums-check.sh scripts/marketplace.sh scripts/release-ci-check.sh scripts/release-pin.sh scripts/release-version.sh scripts/release.sh
 
 # ========== Help ==========
 
@@ -80,13 +80,18 @@ cross: ## Build the four binaries of a release and their checksums: dist/tally_<
 	@echo "cross: dist/checksums.txt"
 
 .PHONY: checksums-check
-checksums-check: ## Hold plugin/bin/VERSION, plugin.json and plugin/bin/checksums.txt to one release: the tag's file, or a fresh build before the tag
+checksums-check: ## Hold plugin/bin/VERSION, plugin.json, plugin/bin/checksums.txt and the marketplace file to one release: the tag's checksums, or a fresh build before the tag; and a marketplace file in the release's form at the commit of a release's tag
 	@sh scripts/checksums-check.sh
 
 .PHONY: release
 release: ## The release's steps (usage: make release version=0.1.0 work_item=<n>; with DRY_RUN=1 it builds in a copy of the tree and prints the other steps)
 	@test -n "$(version)" && test -n "$(work_item)" || { echo 'usage: make release version=<n>.<n>.<n> work_item=<n>' >&2; exit 1; }
 	@work_item='$(work_item)' sh scripts/release.sh '$(version)'
+
+.PHONY: release-pin
+release-pin: ## Point the marketplace at the published release v<version>: the last step of `make release`, by itself after a release that stopped before it (usage: make release-pin version=0.1.0 work_item=<n>)
+	@test -n "$(version)" && test -n "$(work_item)" || { echo 'usage: make release-pin version=<n>.<n>.<n> work_item=<n>' >&2; exit 1; }
+	@work_item='$(work_item)' sh scripts/release-pin.sh '$(version)'
 
 .PHONY: plugin-dev
 plugin-dev: dev-on ## dev-on, then start Claude Code with the plugin of this checkout

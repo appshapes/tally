@@ -16,6 +16,24 @@
   work_item=<n>` (`scripts/release.sh`), and `.github/workflows/release.yml` publishes for the tag that the
   script pushes. `DRY_RUN=1` builds in a copy of the tree and prints the other steps. Started by hand, the
   workflow is a rehearsal and publishes nothing.
+- **A release stands on a green run.** The script reads `ci.yml`'s run on the commit it starts from, and
+  on the release commit before it tags; it waits for a run in progress, and stops over a red run or none.
+  The workflow asks again for the tag's commit. Nothing lets a release go on over a red run.
+- **A release that stopped** prints a line that begins `release: STOPPED` and says which stop it is. There
+  are three main stops, and each has its way on.
+  - *The run on the release commit is red, and no tag is made.* For a test that fails now and then: run the
+    job again, then the same command again. For a fault: take the release commit back with `git revert` and
+    `make push`, mend the fault, and release again under the same version.
+  - *The tag is pushed and `release.yml` failed.* Nothing is published, and the marketplace is not moved:
+    members stay where they were. The tag stays, because a release tag is never changed or deleted. The next
+    try is the next version.
+  - *The release is published and the marketplace is not moved.* `make release-pin version=<v>
+    work_item=<n>`: it is the release's last step by itself.
+- **The marketplace file**, `.claude-plugin/marketplace.json`, names the commit of the last release: a
+  member's install takes the plugin's files from that commit (ADR 0007). Never write it by hand: only the
+  release's last step writes it, with `scripts/marketplace.sh`. `make checksums-check` holds it to that
+  script's form and to the commit of a release's tag. A line that begins `behind:` is no failure: it is the
+  state between a release's tag and its last step.
 - **The release's pins.** Never write `plugin/bin/VERSION`, the version of `plugin.json` or
   `plugin/bin/checksums.txt` by hand: `scripts/release.sh` writes the three. `make checksums-check` holds them
   to one release: at `0.0.0` the checksums file is empty; at a release it is the file of the tag `v<version>`,

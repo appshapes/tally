@@ -14,7 +14,9 @@ A section opens with who must act: what each of the three has to do when the rel
 Nothing is released yet. The first release holds:
 
 - **The plugin `tally` for Claude Code**, on macOS and Linux. It counts the time and the tokens of each work
-  item from a member's own sessions, with no background process and nothing sent to a server.
+  item from a member's own sessions. It runs only when a hook runs: no timer, no watcher, and no background
+  process but one. When the hook of a session's start runs and the release's binary is not yet on the
+  machine, the launcher fetches it in the background. It sends no fact of the member or of a session.
 - **The commands** `tally on`, `tally off`, `tally`, `tally report` and `tally version`. A report can
   group by roadmap item, tag or model, show how many work items the board has, and show Claude Code's own
   total for a session.
