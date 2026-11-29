@@ -443,8 +443,14 @@ func TestPluginFiles(t *testing.T) {
 		Description string `json:"description"`
 	}
 	data, err = os.ReadFile(filepath.Join("..", "..", "plugin", ".claude-plugin", "plugin.json"))
-	if err != nil || json.Unmarshal(data, &manifest) != nil || manifest.Name != "tally" || manifest.Version != "0.0.0" || manifest.Description == "" {
+	if err != nil || json.Unmarshal(data, &manifest) != nil || manifest.Name != "tally" || manifest.Description == "" {
 		t.Fatalf("plugin.json: %v, %+v", err, manifest)
+	}
+	// The manifest's version is the one of plugin/bin/VERSION: a release
+	// writes both, and the launcher fetches the binary of that version.
+	version, err := os.ReadFile(filepath.Join("..", "..", "plugin", "bin", "VERSION"))
+	if err != nil || manifest.Version == "" || manifest.Version+"\n" != string(version) {
+		t.Fatalf("plugin.json holds the version %q, and plugin/bin/VERSION holds %q (%v)", manifest.Version, version, err)
 	}
 }
 

@@ -1,0 +1,821 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// Step 5b. The release's build, its script and its checksums check: `make
+// cross`, `scripts/release.sh`, `scripts/release-ci-check.sh` and
+// `scripts/checksums-check.sh`. Each test works in a scratch repository of
+// its own: a copy of what a release needs of this tree, with a bare
+// repository beside it as its origin. No test reads the network: a stand-in
+// for `gh` on the PATH answers from files, and a stand-in for `sleep` does
+// not wait. No tag and no commit of a test leaves its directory.
+
+// scratch is a scratch repository.
+type scratch struct {
+	t *testing.T
+	// dir is the repository, origin the bare repository it pushes to, and
+	// tools the directory of the stand-ins, first on the PATH.
+	dir, origin, tools string
+	// gh is the directory that the stand-in for gh answers from.
+	gh string
+}
+
+// standInGh answers three calls from files of `$GH_ANSWERS`, and writes
+// each call down. `gh run list --workflow ci.yml --commit <sha>` prints the
+// file `ci-<sha>`, or `ci` when there is none. `gh run list --workflow
+// release.yml` prints `release-run`. `gh api` prints `api`. A file `fail`
+// makes each call fail. A file whose name ends in `.next` takes the place
+// of its file after the first call that read it.
+const standInGh = `#!/bin/sh
+printf '%s\n' "$*" >> "$GH_ANSWERS/calls"
+[ ! -e "$GH_ANSWERS/fail" ] || exit 1
+answer() {
+  [ -e "$GH_ANSWERS/$1" ] || exit 0
+  cat "$GH_ANSWERS/$1"
+  [ ! -e "$GH_ANSWERS/$1.next" ] || mv "$GH_ANSWERS/$1.next" "$GH_ANSWERS/$1"
+  exit 0
+}
+case "$1 $2" in
+  "run list")
+    workflow=
+    sha=
+    prev=
+    for a in "$@"; do
+      [ "$prev" = --workflow ] && workflow=$a
+      [ "$prev" = --commit ] && sha=$a
+      prev=$a
+    done
+    [ "$workflow" != release.yml ] || answer release-run
+    [ ! -e "$GH_ANSWERS/ci-$sha" ] || answer "ci-$sha"
+    answer ci ;;
+  "api "*) answer api ;;
+esac
+exit 1
+`
+
+// standInMake does what `make push message=...` comes to, without the
+// gate: it commits every change and pushes to origin. The gate would run
+// these tests again. Every other target goes to the real make.
+//
+// Three files of `$GH_ANSWERS` change what it does. `push-fails`: a push
+// fails before its commit. `push-fails-after-the-commit`: it fails after.
+// `hold-cross`: `make cross` writes the file `cross-called` and then does
+// not come back, so that a test can send a signal in the build.
+const standInMake = `#!/bin/sh
+case "$1" in
+  push)
+    [ ! -e "$GH_ANSWERS/push-fails" ] || exit 1
+    git add -A && git commit -q -m "${2#message=}" || exit 1
+    [ ! -e "$GH_ANSWERS/push-fails-after-the-commit" ] || exit 1
+    git push -q origin master
+    exit ;;
+  cross)
+    if [ -e "$GH_ANSWERS/hold-cross" ]; then
+      : > "$GH_ANSWERS/cross-called"
+      exec "$REAL_SLEEP" 3600
+    fi ;;
+esac
+exec "$REAL_MAKE" "$@"
+`
+
+// versionLine is the version's line of plugin.json.
+var versionLine = regexp.MustCompile(`"version": "[^"]*"`)
+
+const greenRun = "101 completed success https://example.invalid/run/101\n"
+const redRun = "102 completed failure https://example.invalid/run/102\n"
+
+// newScratch copies what a release needs of this tree into a new
+// repository on `master`, commits it, and pushes it to a bare origin.
+func newScratch(t *testing.T) *scratch {
+	t.Helper()
+	root := t.TempDir()
+	s := &scratch{t: t, dir: filepath.Join(root, "tally"), origin: filepath.Join(root, "origin.git"), tools: filepath.Join(root, "tools"), gh: filepath.Join(root, "gh")}
+	for _, dir := range []string{s.dir, s.tools, s.gh, filepath.Join(root, "tmp")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	top := filepath.Join("..", "..")
+	for _, name := range []string{"Makefile", "go.mod", "CHANGELOG.md", ".gitignore", "cmd", "internal", "plugin", filepath.Join("scripts", "release.sh"), filepath.Join("scripts", "release-ci-check.sh"), filepath.Join("scripts", "checksums-check.sh")} {
+		copyTree(t, filepath.Join(top, name), filepath.Join(s.dir, name))
+	}
+	// The scratch tree is the tree of no release, whatever this tree holds:
+	// at a release's commit the files of this tree hold that release, and
+	// these tests run in that commit also.
+	s.write(filepath.Join(s.dir, "plugin", "bin", "VERSION"), "0.0.0\n", 0o644)
+	s.write(filepath.Join(s.dir, "plugin", "bin", "checksums.txt"), "", 0o644)
+	manifest := versionLine.ReplaceAllString(s.read("plugin/.claude-plugin/plugin.json"), `"version": "0.0.0"`)
+	if strings.Count(manifest, `"version": "0.0.0"`) != 1 {
+		t.Fatalf("plugin.json has no one line for the version:\n%s", manifest)
+	}
+	s.write(filepath.Join(s.dir, "plugin", ".claude-plugin", "plugin.json"), manifest, 0o644)
+	s.write(filepath.Join(s.dir, "CHANGELOG.md"), "# Changelog\n\n## [Unreleased]\n\nNothing is released yet.\n", 0o644)
+	if err := os.RemoveAll(filepath.Join(s.dir, ".claude-plugin")); err != nil {
+		t.Fatal(err)
+	}
+	s.write(filepath.Join(s.tools, "gh"), standInGh, 0o755)
+	s.write(filepath.Join(s.tools, "make"), standInMake, 0o755)
+	s.write(filepath.Join(s.tools, "sleep"), "#!/bin/sh\nexit 0\n", 0o755)
+	s.write(filepath.Join(s.gh, "ci"), greenRun, 0o600)
+	s.git("init", "-q", "-b", "master")
+	s.git("config", "user.name", "A test of Tally")
+	s.git("config", "user.email", "test@example.invalid")
+	s.git("add", "-A")
+	s.git("commit", "-q", "-m", "0: Start")
+	if out, err := exec.Command("git", "init", "-q", "--bare", "-b", "master", s.origin).CombinedOutput(); err != nil {
+		t.Fatalf("git init --bare: %v\n%s", err, out)
+	}
+	s.git("remote", "add", "origin", s.origin)
+	s.git("push", "-q", "origin", "master")
+	return s
+}
+
+// copyTree copies a file or a directory, with the files' modes. It leaves
+// out the test files of Go: the scratch repository runs no test.
+func copyTree(t *testing.T, from, to string) {
+	t.Helper()
+	err := filepath.WalkDir(from, func(path string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, path)
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(to, rel)
+		if entry.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		if strings.HasSuffix(path, "_test.go") || !entry.Type().IsRegular() {
+			return nil
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, info.Mode().Perm())
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (s *scratch) write(path, body string, mode os.FileMode) {
+	s.t.Helper()
+	if err := os.WriteFile(path, []byte(body), mode); err != nil {
+		s.t.Fatal(err)
+	}
+}
+
+func (s *scratch) read(name string) string {
+	s.t.Helper()
+	data, err := os.ReadFile(filepath.Join(s.dir, name))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return string(data)
+}
+
+// ran is what a command gave.
+type ran struct {
+	code           int
+	stdout, stderr string
+}
+
+// command runs a command in the scratch repository. Its environment is the
+// test's own, so that the build finds Go's caches, with the stand-ins first
+// on the PATH, no configuration of git but the repository's, a directory of
+// its own for temporary files, and the variables that `more` gives. Five
+// minutes are a hang catcher and no bound.
+func (s *scratch) command(more []string, name string, args ...string) ran {
+	s.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+	cmd := s.prepared(ctx, more, name, args...)
+	var out, errOut bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errOut
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		s.t.Fatalf("%s %v did not come back", name, args)
+	}
+	var exit *exec.ExitError
+	if err != nil && !errors.As(err, &exit) {
+		s.t.Fatal(err)
+	}
+	return ran{cmd.ProcessState.ExitCode(), out.String(), errOut.String()}
+}
+
+// prepared gives a command in the scratch repository, with the
+// environment that `command` says, and not started.
+func (s *scratch) prepared(ctx context.Context, more []string, name string, args ...string) *exec.Cmd {
+	s.t.Helper()
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = s.dir
+	realMake, err := exec.LookPath("make")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	realSleep, err := exec.LookPath("sleep")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	for _, pair := range os.Environ() {
+		key, _, _ := strings.Cut(pair, "=")
+		switch key {
+		case "PATH", "TMPDIR", "DRY_RUN", "work_item", "version", "MAKEFLAGS", "MAKELEVEL", "MFLAGS", "GOFLAGS", "GOENV", "GOWORK", "GODEBUG", "GOEXPERIMENT", "GOFIPS140", "GOAMD64", "GOARM64", "CGO_ENABLED":
+		default:
+			if !strings.HasPrefix(key, "RELEASE_") && !strings.HasPrefix(key, "GIT_") {
+				cmd.Env = append(cmd.Env, pair)
+			}
+		}
+	}
+	cmd.Env = append(cmd.Env, "PATH="+s.tools+string(os.PathListSeparator)+os.Getenv("PATH"), "TMPDIR="+filepath.Join(filepath.Dir(s.dir), "tmp"),
+		"GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull, "GH_ANSWERS="+s.gh, "REAL_MAKE="+realMake, "REAL_SLEEP="+realSleep, "RELEASE_CI_POLL_SECONDS=1")
+	cmd.Env = append(cmd.Env, more...)
+	return cmd
+}
+
+// git runs git in the scratch repository, and gives what it printed.
+func (s *scratch) git(args ...string) string {
+	s.t.Helper()
+	got := s.command(nil, "git", args...)
+	if got.code != 0 {
+		s.t.Fatalf("git %v: %+v", args, got)
+	}
+	return strings.TrimSpace(got.stdout)
+}
+
+// release runs the release script, as `make release` does.
+func (s *scratch) release(version string, more ...string) ran {
+	s.t.Helper()
+	return s.command(append([]string{"work_item=542"}, more...), "sh", "scripts/release.sh", version)
+}
+
+// state is what a refusal must not change: the commit, the tree, the tags
+// here and every name on origin.
+func (s *scratch) state() string {
+	s.t.Helper()
+	return strings.Join([]string{s.git("rev-parse", "HEAD"), s.git("status", "--porcelain", "--untracked-files=all"), s.git("tag", "-l"),
+		s.git("ls-remote", "origin"), s.read("plugin/bin/VERSION"), s.read("plugin/bin/checksums.txt")}, "\n--\n")
+}
+
+// oneLine holds that a command refused with one line on stderr, which has
+// the words, and with nothing on stdout.
+func oneLine(t *testing.T, what string, got ran, words string) {
+	t.Helper()
+	if got.code != 1 || got.stdout != "" || strings.Count(got.stderr, "\n") != 1 || !strings.HasPrefix(got.stderr, "release: ") || !strings.Contains(got.stderr, words) {
+		t.Fatalf("%s: want exit 1 and the one line with %q, have %+v", what, words, got)
+	}
+}
+
+// cross runs `make cross`, and gives the checksums file.
+func (s *scratch) cross(version string) string {
+	s.t.Helper()
+	if got := s.command(nil, "make", "cross", "version="+version); got.code != 0 {
+		s.t.Fatalf("make cross version=%s: %+v", version, got)
+	}
+	return s.read("dist/checksums.txt")
+}
+
+// pin makes the tree hold a release, as line 2 of the release's steps
+// does, and commits it.
+func (s *scratch) pin(version string) {
+	s.t.Helper()
+	sums := s.cross(version)
+	s.write(filepath.Join(s.dir, "plugin", "bin", "VERSION"), version+"\n", 0o644)
+	s.write(filepath.Join(s.dir, "plugin", "bin", "checksums.txt"), sums, 0o644)
+	manifest := s.read("plugin/.claude-plugin/plugin.json")
+	if strings.Count(manifest, `"version": "0.0.0"`) != 1 {
+		s.t.Fatalf("plugin.json: %s", manifest)
+	}
+	s.write(filepath.Join(s.dir, "plugin", ".claude-plugin", "plugin.json"), strings.Replace(manifest, `"version": "0.0.0"`, `"version": "`+version+`"`, 1), 0o644)
+	s.git("add", "-A")
+	s.git("commit", "-q", "-m", "0: Pin "+version)
+}
+
+// changeGo changes one line of Go that goes into the binary.
+func (s *scratch) changeGo() {
+	s.t.Helper()
+	source := s.read("cmd/tally/main.go")
+	if strings.Count(source, "the version of this build") != 1 {
+		s.t.Fatal("cmd/tally/main.go has no such words to change")
+	}
+	s.write(filepath.Join(s.dir, "cmd", "tally", "main.go"), strings.Replace(source, "the version of this build", "the version of this build, changed", 1), 0o644)
+}
+
+// `make cross` two times, in two directories, gives the same four files
+// and the same checksums file, byte for byte. The file has one line for
+// each binary, in the order of the names, and the binary of this machine
+// prints its version.
+func TestCrossGivesTheSameBytes(t *testing.T) {
+	one, two := newScratch(t), newScratch(t)
+	sums := one.cross("0.0.1")
+	if again := one.cross("0.0.1"); again != sums {
+		t.Fatalf("two builds in one directory:\n%s\n%s", sums, again)
+	}
+	if other := two.cross("0.0.1"); other != sums {
+		t.Fatalf("two builds in two directories:\n%s\n%s", sums, other)
+	}
+	// The settings of Go that a user can have, in the environment and in
+	// the file that `go env -w` writes, do not go into the bytes.
+	settings := filepath.Join(filepath.Dir(two.dir), "go-env")
+	two.write(settings, "GOFLAGS=-gcflags=all=-l\nGOEXPERIMENT=nodwarf5\nGOAMD64=v3\n", 0o600)
+	hostile := []string{"GOENV=" + settings, "GOFLAGS=-gcflags=all=-N", "GOAMD64=v3", "GOARM64=v8.2", "CGO_ENABLED=1", "GODEBUG=madvdontneed=1"}
+	if got := two.command(hostile, "make", "cross", "version=0.0.1"); got.code != 0 || two.read("dist/checksums.txt") != sums {
+		t.Fatalf("a build with a user's settings of Go: %+v\n%s\nwant\n%s", got, two.read("dist/checksums.txt"), sums)
+	}
+	names := []string{"tally_0.0.1_darwin_amd64", "tally_0.0.1_darwin_arm64", "tally_0.0.1_linux_amd64", "tally_0.0.1_linux_arm64"}
+	lines := strings.Split(strings.TrimSuffix(sums, "\n"), "\n")
+	if len(lines) != len(names) {
+		t.Fatalf("the checksums file:\n%s", sums)
+	}
+	for i, name := range names {
+		hex, file, ok := strings.Cut(lines[i], "  ")
+		if !ok || file != name || len(hex) != 64 || strings.Trim(hex, "0123456789abcdef") != "" {
+			t.Fatalf("line %d of the checksums file: %q", i+1, lines[i])
+		}
+		a, errA := os.ReadFile(filepath.Join(one.dir, "dist", name))
+		b, errB := os.ReadFile(filepath.Join(two.dir, "dist", name))
+		if errA != nil || errB != nil || !bytes.Equal(a, b) {
+			t.Fatalf("%s is not the same file in the two directories (%v, %v)", name, errA, errB)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(one.dir, "dist"))
+	if err != nil || len(entries) != 5 {
+		t.Fatalf("dist holds %v (%v), and a release has five files", entries, err)
+	}
+	own := "tally_0.0.1_" + runtime.GOOS + "_" + runtime.GOARCH
+	if strings.Contains(sums, own+"\n") {
+		if got := one.command(nil, filepath.Join(one.dir, "dist", own), "version"); got != (ran{0, "tally 0.0.1\n", ""}) {
+			t.Fatalf("%s version: %+v", own, got)
+		}
+	}
+	if got := one.command(nil, "make", "cross", "version=0.1"); got.code == 0 || !strings.Contains(got.stderr, "usage: make cross version=<n>.<n>.<n>") {
+		t.Fatalf("make cross with a version that is none: %+v", got)
+	}
+}
+
+// `scripts/checksums-check.sh` holds the version files and the checksums
+// file to one release: each case of the plan's Step 5b, in a scratch
+// repository with tags of its own.
+func TestChecksumsCheck(t *testing.T) {
+	check := func(s *scratch) ran { return s.command(nil, "sh", "scripts/checksums-check.sh") }
+	passes := func(what string, s *scratch, words string) {
+		t.Helper()
+		if got := check(s); got.code != 0 || got.stderr != "" || !strings.HasPrefix(got.stdout, "checksums-check: ok: ") || !strings.Contains(got.stdout, words) {
+			t.Fatalf("%s: want a pass with %q, have %+v", what, words, got)
+		}
+	}
+	fails := func(what string, s *scratch, words string) {
+		t.Helper()
+		if got := check(s); got.code != 1 || got.stdout != "" || strings.Count(got.stderr, "\n") != 1 || !strings.HasPrefix(got.stderr, "checksums-check: ") || !strings.Contains(got.stderr, words) {
+			t.Fatalf("%s: want exit 1 and the one line with %q, have %+v", what, words, got)
+		}
+	}
+	sums := filepath.Join("plugin", "bin", "checksums.txt")
+
+	s := newScratch(t)
+	passes("0.0.0 and the empty file", s, "0.0.0")
+	s.write(filepath.Join(s.dir, sums), strings.Repeat("0", 64)+"  tally_0.0.0_darwin_amd64\n", 0o644)
+	fails("0.0.0 and one line in the file", s, "is not empty at the version 0.0.0")
+
+	s = newScratch(t)
+	s.write(filepath.Join(s.dir, "plugin", "bin", "VERSION"), "0.0.1\n", 0o644)
+	fails("VERSION and plugin.json with two versions", s, "the two hold one version")
+
+	// A version, no tag of it, and the file that a fresh build gives.
+	s = newScratch(t)
+	s.pin("0.0.1")
+	passes("a version, no tag, the file of a fresh build", s, "a fresh build of 0.0.1")
+	good := s.read(sums)
+	digit := "1"
+	if good[0] == '1' {
+		digit = "2"
+	}
+	s.write(filepath.Join(s.dir, sums), digit+good[1:], 0o644)
+	fails("a version, no tag, one digit changed", s, "is not what a fresh build of 0.0.1 gives")
+	s.write(filepath.Join(s.dir, sums), strings.Join(strings.Split(good, "\n")[1:], "\n"), 0o644)
+	fails("a version, three lines", s, "does not have the four lines of 0.0.1")
+	s.write(filepath.Join(s.dir, sums), good, 0o644)
+
+	// A version, its tag on the commit that holds the file, and a later
+	// commit that changes a line of Go.
+	s.git("tag", "v0.0.1")
+	s.changeGo()
+	s.git("add", "-A")
+	s.git("commit", "-q", "-m", "0: Change a line of Go")
+	passes("a tag, and a later commit that changes Go", s, "is the file of the tag v0.0.1")
+
+	// That later commit in a clone that has no tags.
+	bare := filepath.Join(filepath.Dir(s.dir), "no-tags")
+	if got := s.command(nil, "git", "clone", "-q", "--no-tags", s.dir, bare); got.code != 0 {
+		t.Fatalf("git clone --no-tags: %+v", got)
+	}
+	noTags := &scratch{t: t, dir: bare, tools: s.tools, gh: s.gh}
+	fails("a later commit, in a clone with no tags", noTags, "fetch the tags: git fetch --tags origin")
+
+	// The same, with the file changed in that later commit.
+	s.write(filepath.Join(s.dir, sums), digit+good[1:], 0o644)
+	fails("a tag, and the file changed after it", s, "is not the file of the tag v0.0.1")
+}
+
+// Each refusal of the release's line 1 is one line, and changes nothing.
+// A run that is no dry run and that passes every other one refuses at the
+// last: the marketplace's step is not built.
+func TestReleaseRefusals(t *testing.T) {
+	s := newScratch(t)
+	changelog := s.read("CHANGELOG.md")
+	s.write(filepath.Join(s.dir, "CHANGELOG.md"), changelog+"\n## [0.0.1]\n\nThe first release.\n", 0o644)
+	s.git("add", "-A")
+	s.git("commit", "-q", "-m", "0: Write the section of 0.0.1")
+	s.git("push", "-q", "origin", "master")
+	head := s.git("rev-parse", "HEAD")
+	start := s.state()
+	// refused runs the script, holds the one line, and holds that the
+	// state is the one before the run.
+	refused := func(what, version, words string, more ...string) {
+		t.Helper()
+		before := s.state()
+		oneLine(t, what, s.release(version, more...), words)
+		if after := s.state(); after != before {
+			t.Fatalf("%s changed the repository:\n%s\n----\n%s", what, before, after)
+		}
+	}
+
+	for _, version := range []string{"", "0.1", "v0.0.1", "0.0.1-rc1", "0.0.1 ", "1.2.3.4"} {
+		refused("the version "+version, version, "not a version <n>.<n>.<n>")
+	}
+	refused("a version of two lines", "0.0.1\nx", "not a version <n>.<n>.<n>")
+	refused("the version 0.0.0", "0.0.0", "0.0.0 is the version of no release")
+	refused("a wait that is no number", "0.0.1", "RELEASE_PUBLISH_WAIT_SECONDS and RELEASE_CI_POLL_SECONDS are whole numbers of seconds (got '30m')", "RELEASE_PUBLISH_WAIT_SECONDS=30m")
+	refused("a poll of 0", "0.0.1", "RELEASE_CI_POLL_SECONDS is at least 1", "RELEASE_CI_POLL_SECONDS=0")
+	oneLine(t, "no work item", s.command([]string{"work_item="}, "sh", "scripts/release.sh", "0.0.1"), "work_item is the number")
+	oneLine(t, "a work item that is no number", s.command([]string{"work_item=five"}, "sh", "scripts/release.sh", "0.0.1"), "work_item is the number")
+
+	s.write(filepath.Join(s.dir, "a-new-file"), "untracked\n", 0o644)
+	refused("an untracked file", "0.0.1", "the tree is not clean")
+	if err := os.Remove(filepath.Join(s.dir, "a-new-file")); err != nil {
+		t.Fatal(err)
+	}
+
+	s.git("checkout", "-q", "-b", "other")
+	refused("a branch other than master", "0.0.1", "this is the branch 'other'")
+	s.git("checkout", "-q", "master")
+	s.git("branch", "-q", "-D", "other")
+
+	s.git("commit", "-q", "--allow-empty", "-m", "0: A commit that origin does not have")
+	refused("a master that is not origin's", "0.0.1", "master is not origin's master")
+	s.git("reset", "-q", "--hard", head)
+
+	// An origin that cannot be fetched: one line, and git's own lines stay
+	// out.
+	s.git("remote", "set-url", "origin", filepath.Join(filepath.Dir(s.dir), "no-such-origin.git"))
+	oneLine(t, "an origin that cannot be fetched", s.release("0.0.1"), "cannot fetch origin's master")
+	s.git("remote", "set-url", "origin", s.origin)
+
+	s.git("tag", "v0.0.1")
+	refused("the tag, here", "0.0.1", "the tag v0.0.1 is there already")
+	s.git("push", "-q", "origin", "v0.0.1")
+	s.git("tag", "-d", "v0.0.1")
+	// The script fetches origin's tags before it looks, so the tag of
+	// origin is here after the run: that is all a refusal may change.
+	oneLine(t, "the tag, on origin", s.release("0.0.1"), "the tag v0.0.1 is there already")
+	s.git("push", "-q", "origin", ":refs/tags/v0.0.1")
+	s.git("tag", "-d", "v0.0.1")
+
+	refused("no section in the changelog", "0.0.2", "CHANGELOG.md has no section '## [0.0.2]'")
+
+	s.write(filepath.Join(s.gh, "ci"), redRun, 0o600)
+	refused("a red run of ci.yml", "0.0.1", "no green run of ci.yml on the commit this release starts from, and nothing is changed: ci.yml on "+head+": failure (run 102")
+	s.write(filepath.Join(s.gh, "ci"), "", 0o600)
+	refused("no run of ci.yml", "0.0.1", "ci.yml has no run on "+head, "RELEASE_CI_APPEAR_SECONDS=0")
+	// In the next two the check waits first: its lines of progress are on
+	// stdout, and the refusal is still the one line on stderr.
+	afterAWait := func(what, words string, more ...string) {
+		t.Helper()
+		before := s.state()
+		got := s.release("0.0.1", more...)
+		for _, line := range strings.Split(strings.TrimSuffix(got.stdout, "\n"), "\n") {
+			if !strings.HasPrefix(line, "release-ci: ") {
+				t.Fatalf("%s: a line on stdout is no line of the check's progress: %+v", what, got)
+			}
+		}
+		got.stdout = ""
+		oneLine(t, what, got, words)
+		if after := s.state(); after != before {
+			t.Fatalf("%s changed the repository:\n%s\n----\n%s", what, before, after)
+		}
+	}
+	s.write(filepath.Join(s.gh, "ci"), "103 in_progress - https://example.invalid/run/103\n", 0o600)
+	afterAWait("a run of ci.yml that does not end", "run 103 is still in_progress after 2s", "RELEASE_CI_WAIT_SECONDS=2")
+	s.write(filepath.Join(s.gh, "fail"), "", 0o600)
+	afterAWait("a GitHub that does not answer", "five times in a row")
+	if err := os.Remove(filepath.Join(s.gh, "fail")); err != nil {
+		t.Fatal(err)
+	}
+
+	// A run in progress is waited for, and then read: green. So every
+	// refusal but the last is passed.
+	s.write(filepath.Join(s.gh, "ci"), "104 in_progress - https://example.invalid/run/104\n", 0o600)
+	s.write(filepath.Join(s.gh, "ci.next"), greenRun, 0o600)
+	before := s.state()
+	got := s.release("0.0.1")
+	if got.code != 1 || got.stderr != "release: the marketplace's step is not built (Step 5c of the plan): no release is cut before it, and nothing is changed. DRY_RUN=1 shows what a release does\n" ||
+		got.stdout != "release-ci: ci.yml on "+head+": run 104 is in_progress; waiting for it to end (https://example.invalid/run/104)\n"+
+			"release-ci: ci.yml on "+head+": success (run 101, https://example.invalid/run/101)\n" {
+		t.Fatalf("a run that passes every other refusal: %+v", got)
+	}
+	if after := s.state(); after != before || after != start {
+		t.Fatalf("the refusals changed the repository:\n%s\n----\n%s", start, after)
+	}
+}
+
+// With DRY_RUN=1 the script builds in a copy of the tree, prints the
+// checksums and lines 3 to 6, reads nothing of GitHub, and changes nothing:
+// the tree is as it was, and no tag is made.
+func TestReleaseDryRun(t *testing.T) {
+	s := newScratch(t)
+	want := newScratch(t)
+	want.pin("0.0.1")
+	before := s.state()
+	got := s.release("0.0.1", "DRY_RUN=1")
+	if got.code != 0 || got.stderr != "" {
+		t.Fatalf("the dry run: %+v", got)
+	}
+	head := s.git("rev-parse", "HEAD")
+	if wantOut := "release: DRY_RUN=1: a run that is no dry run fetches origin here, with its tags, and refuses when master is not origin's or the tag v0.0.1 is on origin\n" +
+		"release: DRY_RUN=1: a run that is no dry run refuses here: CHANGELOG.md has no section '## [0.0.1]': write the release's section first\n" +
+		"release: DRY_RUN=1: a run that is no dry run reads ci.yml's run on " + head + " here, waits for one in progress, and refuses unless it is green\n" +
+		"release: DRY_RUN=1: 2. the version 0.0.1 in plugin/bin/VERSION and plugin/.claude-plugin/plugin.json, the four binaries, and these lines for plugin/bin/checksums.txt:\n" +
+		want.read("plugin/bin/checksums.txt") +
+		"release: DRY_RUN=1: 3. make push message=\"542: Release 0.0.1\", and a wait for a green run of ci.yml on that commit\n" +
+		"release: DRY_RUN=1: 4. git tag -a v0.0.1 -m v0.0.1 on that commit, and git push origin v0.0.1\n" +
+		"release: DRY_RUN=1: 5. a wait until release.yml has published the release v0.0.1 with its five files\n" +
+		"release: DRY_RUN=1: 6. the marketplace file with that commit, and make push message=\"542: Point the marketplace at 0.0.1\" (Step 5c of the plan: not built)\n" +
+		"release: DRY_RUN=1: nothing is changed in the tree, and no tag is made\n"; got.stdout != wantOut {
+		t.Fatalf("the dry run printed:\n%s\nwant:\n%s", got.stdout, wantOut)
+	}
+	if after := s.state(); after != before {
+		t.Fatalf("the dry run changed the repository:\n%s\n----\n%s", before, after)
+	}
+	if _, err := os.Stat(filepath.Join(s.dir, "dist")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the dry run built in the tree: dist is there (%v)", err)
+	}
+	if entries, err := os.ReadDir(filepath.Join(filepath.Dir(s.dir), "tmp")); err != nil || len(entries) != 0 {
+		t.Fatalf("the dry run left its copy of the tree: %v (%v)", entries, err)
+	}
+	if calls, err := os.ReadFile(filepath.Join(s.gh, "calls")); err == nil {
+		t.Fatalf("the dry run asked GitHub: %s", calls)
+	}
+	// A dry run in a tree that is not clean says so, and builds that tree.
+	s.write(filepath.Join(s.dir, "a-new-file"), "untracked\n", 0o644)
+	if got := s.release("0.0.1", "DRY_RUN=1"); got.code != 0 || !strings.HasPrefix(got.stdout, "release: DRY_RUN=1: a run that is no dry run refuses here: the tree is not clean") {
+		t.Fatalf("the dry run in a tree that is not clean: %+v", got)
+	}
+}
+
+// withoutTheRefusal takes out of the scratch repository's script the
+// refusal that Step 5c takes out, and commits that. No shipped script has a
+// way around the refusal: a test alone takes it out, in its own copy, to
+// hold lines 2 to 5 before Step 5c.
+func (s *scratch) withoutTheRefusal(version string) {
+	s.t.Helper()
+	script := s.read("scripts/release.sh")
+	begin, end := "# step-5c-takes-this-out: begin\n", "# step-5c-takes-this-out: end\n"
+	if strings.Count(script, begin) != 1 || strings.Count(script, end) != 1 {
+		s.t.Fatal("scripts/release.sh has no refusal for Step 5c to take out")
+	}
+	i, j := strings.Index(script, begin), strings.Index(script, end)+len(end)
+	if !strings.Contains(script[i:j], "the marketplace's step is not built") {
+		s.t.Fatalf("the block between the two marks is not the refusal:\n%s", script[i:j])
+	}
+	s.write(filepath.Join(s.dir, "scripts", "release.sh"), script[:i]+script[j:], 0o644)
+	s.write(filepath.Join(s.dir, "CHANGELOG.md"), s.read("CHANGELOG.md")+"\n## ["+version+"]\n\nA release.\n", 0o644)
+	s.git("add", "-A")
+	s.git("commit", "-q", "-m", "0: Take the refusal out, for a test")
+	s.git("push", "-q", "origin", "master")
+}
+
+// Lines 2 to 5 of the release's steps, with the refusal of Step 5c taken
+// out in the test's own copy: the version files and the checksums, the
+// release commit on origin, the tag on that commit, and the wait for the
+// release.
+func TestReleaseSteps(t *testing.T) {
+	s := newScratch(t)
+	s.withoutTheRefusal("0.0.1")
+	start := s.git("rev-parse", "HEAD")
+	want := newScratch(t)
+	want.pin("0.0.1")
+	s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
+	got := s.release("0.0.1")
+	if got.code != 0 || ownLines(got.stderr) != "" {
+		t.Fatalf("the release: %+v", got)
+	}
+	commit := s.git("rev-parse", "HEAD")
+	if s.read("plugin/bin/VERSION") != "0.0.1\n" || !strings.Contains(s.read("plugin/.claude-plugin/plugin.json"), `"version": "0.0.1"`) || s.read("plugin/bin/checksums.txt") != want.read("plugin/bin/checksums.txt") {
+		t.Fatalf("line 2: VERSION %q, plugin.json %s, the checksums\n%s", s.read("plugin/bin/VERSION"), s.read("plugin/.claude-plugin/plugin.json"), s.read("plugin/bin/checksums.txt"))
+	}
+	if commit == start || s.git("rev-parse", "HEAD^") != start || s.git("log", "-1", "--format=%s") != "542: Release 0.0.1" || s.git("status", "--porcelain") != "" {
+		t.Fatalf("line 3: the commit %s on %s, %q", commit, start, s.git("log", "-1", "--format=%s"))
+	}
+	if origin := s.git("ls-remote", "origin", "refs/heads/master", "refs/tags/v0.0.1^{}"); origin != commit+"\trefs/heads/master\n"+commit+"\trefs/tags/v0.0.1^{}" {
+		t.Fatalf("lines 3 and 4: origin holds\n%s\nand the release commit is %s", origin, commit)
+	}
+	if kind := s.git("cat-file", "-t", "v0.0.1"); kind != "tag" || s.git("tag", "-l", "--format=%(contents:subject)", "v0.0.1") != "v0.0.1" {
+		t.Fatalf("line 4: the tag is a %s with the message %q", kind, s.git("tag", "-l", "--format=%(contents:subject)", "v0.0.1"))
+	}
+	if !strings.HasSuffix(got.stdout, "release: 5. the release v0.0.1 is published with its five files\n") || !strings.Contains(got.stdout, "release: 3. ci.yml is green on the release commit "+commit+"\n") {
+		t.Fatalf("the release printed:\n%s", got.stdout)
+	}
+	if calls := string(must(os.ReadFile(filepath.Join(s.gh, "calls")))); !strings.Contains(calls, "--commit "+start+" ") || !strings.Contains(calls, "--commit "+commit+" ") || !strings.Contains(calls, "releases/tags/v0.0.1") {
+		t.Fatalf("the calls to gh:\n%s", calls)
+	}
+}
+
+// ownLines gives the script's own lines of a stream: git prints lines of
+// its own on stderr when it pushes.
+func ownLines(stream string) string {
+	var own string
+	for _, line := range strings.SplitAfter(stream, "\n") {
+		if strings.HasPrefix(line, "release: ") {
+			own += line
+		}
+	}
+	return own
+}
+
+func must(data []byte, err error) []byte {
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+
+// A release that stopped. A red run on the release commit: the line says
+// so, and no tag is made; the same command again, with the run green, makes
+// no second commit and goes on. A release.yml that failed after the tag:
+// the line says so. A release that is not published in time: the line says
+// so.
+func TestReleaseThatStopped(t *testing.T) {
+	s := newScratch(t)
+	s.withoutTheRefusal("0.0.1")
+	start := s.git("rev-parse", "HEAD")
+	// Green on the commit the release starts from, red on every other.
+	s.write(filepath.Join(s.gh, "ci-"+start), greenRun, 0o600)
+	s.write(filepath.Join(s.gh, "ci"), redRun, 0o600)
+	got := s.release("0.0.1")
+	if got.code != 1 || strings.Count(got.stderr, "\n") != 1 || !strings.HasPrefix(got.stderr, "release: STOPPED: the run of ci.yml on the release commit is not green, and no tag is made (ci.yml on ") || !strings.Contains(got.stderr, "failure (run 102") {
+		t.Fatalf("a red run on the release commit: %+v", got)
+	}
+	commit := s.git("rev-parse", "HEAD")
+	if s.git("rev-parse", "HEAD^") != start || s.git("tag", "-l") != "" || s.git("ls-remote", "--refs", "origin") != commit+"\trefs/heads/master" {
+		t.Fatalf("after the stop: HEAD %s, the tags %q, origin\n%s", commit, s.git("tag", "-l"), s.git("ls-remote", "--refs", "origin"))
+	}
+
+	// The job is run again and is green: the same command goes on from the
+	// wait, with no second commit. Then release.yml fails.
+	s.write(filepath.Join(s.gh, "ci"), greenRun, 0o600)
+	s.write(filepath.Join(s.gh, "release-run"), "completed failure\n", 0o600)
+	got = s.release("0.0.1")
+	if own := ownLines(got.stderr); got.code != 1 || strings.Count(own, "\n") != 1 || !strings.HasPrefix(own, "release: STOPPED: the tag v0.0.1 is pushed and release.yml failed: nothing is published") {
+		t.Fatalf("a release.yml that failed: %+v", got)
+	}
+	if !strings.Contains(got.stdout, "release: 3. nothing to commit: this commit holds the release 0.0.1 already, and origin has it\n") || s.git("rev-parse", "HEAD") != commit {
+		t.Fatalf("the second run made a commit, or did not say that it made none: HEAD %s, was %s\n%s", s.git("rev-parse", "HEAD"), commit, got.stdout)
+	}
+	if origin := s.git("ls-remote", "origin", "refs/tags/v0.0.1^{}"); origin != commit+"\trefs/tags/v0.0.1^{}" {
+		t.Fatalf("the tag on origin: %q, and the release commit is %s", origin, commit)
+	}
+
+	// A release that no run publishes in time.
+	other := newScratch(t)
+	other.withoutTheRefusal("0.0.1")
+	other.write(filepath.Join(other.gh, "api"), "true 5\n", 0o600)
+	other.write(filepath.Join(other.gh, "release-run"), "in_progress -\n", 0o600)
+	got = other.release("0.0.1", "RELEASE_PUBLISH_WAIT_SECONDS=3")
+	if own := ownLines(got.stderr); got.code != 1 || strings.Count(own, "\n") != 1 || !strings.HasPrefix(own, "release: STOPPED: the tag v0.0.1 is pushed, and the release is not published after 3s") {
+		t.Fatalf("a release that is not published in time: %+v", got)
+	}
+}
+
+// A release that stopped before its tag is on origin. A `make push` that
+// fails before the release commit: the line says so, and the three files
+// are as they were. A `make push` that fails after the commit: the line
+// says to push it. A tag that origin refuses: the line says so, the tag is
+// not left here, and the same command again goes on when origin takes it.
+func TestReleaseThatStoppedBeforeItsTag(t *testing.T) {
+	s := newScratch(t)
+	s.withoutTheRefusal("0.0.1")
+	before := s.state()
+	s.write(filepath.Join(s.gh, "push-fails"), "", 0o600)
+	got := s.release("0.0.1")
+	if own := ownLines(got.stderr); got.code != 1 || own != "release: STOPPED: make push failed before the release commit, and no tag is made. The version files and the checksums are as they were. Mend what failed, and run the same command again\n" {
+		t.Fatalf("a make push that failed before the commit: %+v", got)
+	}
+	if after := s.state(); after != before {
+		t.Fatalf("a make push that failed before the commit changed the repository:\n%s\n----\n%s", before, after)
+	}
+	if err := os.Remove(filepath.Join(s.gh, "push-fails")); err != nil {
+		t.Fatal(err)
+	}
+
+	s.write(filepath.Join(s.gh, "push-fails-after-the-commit"), "", 0o600)
+	got = s.release("0.0.1")
+	if own := ownLines(got.stderr); got.code != 1 || own != "release: STOPPED: the release commit is made and is not on origin, and no tag is made. Push it with git push, and run the same command again\n" {
+		t.Fatalf("a make push that failed after the commit: %+v", got)
+	}
+	commit := s.git("rev-parse", "HEAD")
+	if s.git("log", "-1", "--format=%s") != "542: Release 0.0.1" || s.git("status", "--porcelain") != "" || s.git("tag", "-l") != "" || strings.Contains(s.git("ls-remote", "--refs", "origin"), commit) {
+		t.Fatalf("after that stop: %q, the tags %q, origin\n%s", s.git("log", "-1", "--format=%s"), s.git("tag", "-l"), s.git("ls-remote", "--refs", "origin"))
+	}
+	if err := os.Remove(filepath.Join(s.gh, "push-fails-after-the-commit")); err != nil {
+		t.Fatal(err)
+	}
+	s.git("push", "-q", "origin", "master")
+
+	// Origin refuses each tag.
+	hook := filepath.Join(s.origin, "hooks", "update")
+	s.write(hook, "#!/bin/sh\ncase \"$1\" in refs/tags/*) echo 'no tag here' >&2; exit 1 ;; esac\nexit 0\n", 0o755)
+	got = s.release("0.0.1")
+	if own := ownLines(got.stderr); got.code != 1 || own != "release: STOPPED: the tag v0.0.1 could not be pushed, and it is taken away here: origin has no tag, and nothing is published. Run the same command again\n" {
+		t.Fatalf("a tag that origin refuses: %+v", got)
+	}
+	if s.git("tag", "-l") != "" || s.git("ls-remote", "--refs", "origin") != commit+"\trefs/heads/master" || s.git("rev-parse", "HEAD") != commit {
+		t.Fatalf("after a tag that origin refused: the tags %q, origin\n%s", s.git("tag", "-l"), s.git("ls-remote", "--refs", "origin"))
+	}
+	if err := os.Remove(hook); err != nil {
+		t.Fatal(err)
+	}
+	s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
+	if got = s.release("0.0.1"); got.code != 0 || ownLines(got.stderr) != "" || s.git("ls-remote", "origin", "refs/tags/v0.0.1^{}") != commit+"\trefs/tags/v0.0.1^{}" {
+		t.Fatalf("the same command again: %+v", got)
+	}
+}
+
+// A dry run that a signal ends leaves no copy of the tree, in each shell
+// of this machine. dash does not run its EXIT trap when a signal ends it:
+// the script has a trap for the signal also. The stand-in for make holds
+// the build, and the test sends TERM to the script's shell first and then
+// to its group: the launcher's tests say why.
+func TestReleaseDryRunThatASignalEnds(t *testing.T) {
+	for _, shell := range shells() {
+		s := newScratch(t)
+		s.write(filepath.Join(s.gh, "hold-cross"), "", 0o600)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		cmd := s.prepared(ctx, []string{"work_item=542", "DRY_RUN=1"}, shell, "scripts/release.sh", "0.0.1")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		group := cmd.Process.Pid
+		waited := make(chan error, 1)
+		go func() { waited <- cmd.Wait() }()
+		t.Cleanup(func() {
+			_ = syscall.Kill(-group, syscall.SIGKILL)
+			cancel()
+		})
+		tmp := filepath.Join(filepath.Dir(s.dir), "tmp")
+		until(t, shell+": the dry run's build in its copy", func() bool { return exists(filepath.Join(s.gh, "cross-called")) })
+		if entries, _ := os.ReadDir(tmp); len(entries) != 1 {
+			t.Fatalf("%s, in the build: the directory for temporary files holds %v", shell, entries)
+		}
+		if err := syscall.Kill(group, syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(-group, syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-waited:
+		case <-ctx.Done():
+			t.Fatalf("%s: the dry run did not end after the signal", shell)
+		}
+		if cmd.ProcessState.ExitCode() == 0 {
+			t.Fatalf("%s: the dry run that a signal ended gave 0", shell)
+		}
+		if entries, _ := os.ReadDir(tmp); len(entries) != 0 {
+			t.Fatalf("%s: the dry run that a signal ended left %v", shell, entries)
+		}
+	}
+}

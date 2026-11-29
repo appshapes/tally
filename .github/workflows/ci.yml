@@ -16,7 +16,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # The whole history and the tags: `make check` holds the plugin's checksums to the tag of their release
+      # (scripts/checksums-check.sh), and a clone with no tags fails that after a release.
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod

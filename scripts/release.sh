@@ -1,0 +1,205 @@
+#!/bin/sh
+# usage: work_item=<n> scripts/release.sh <version>   (make release version=<n>.<n>.<n> work_item=<n>)
+#        DRY_RUN=1 work_item=<n> scripts/release.sh <version>
+#
+# The steps of a release of Tally (the plan's point 47, "The release's steps"). A release is the owner's to
+# call. The model is Brigade's `scripts/release-prep.sh` at its release 0.62.0: the order and the refusals,
+# without its other packages, goreleaser, the release notes and the override of a red run.
+#
+#   1. It refuses, with one line, and changes nothing: a version that is no <n>.<n>.<n>, or that is 0.0.0; a
+#      tree that is not clean, untracked files too; a branch other than `master`; a `master` that is not
+#      origin's; a tag v<version> that is there, here or on origin; no section `## [<version>]` in
+#      CHANGELOG.md; no green run of ci.yml on the commit (a run in progress is waited for).
+#   2. It writes the version into plugin/bin/VERSION and plugin.json, builds the four binaries
+#      (`make cross version=<version>`), and writes plugin/bin/checksums.txt.
+#   3. `make push message="<work item>: Release <version>"`. It waits for a green run of ci.yml on that
+#      commit. When line 2 changed nothing, because a run before this one stopped after this push, it commits
+#      nothing and goes on from the wait.
+#   4. `git tag -a v<version> -m v<version>` on that commit, and `git push origin v<version>`.
+#   5. It waits until release.yml has published the release.
+#   6. The marketplace file: the plan's Step 5c. It is not built. So a run that is no dry run refuses in
+#      line 1, after every other refusal: no release is cut before the marketplace's step is there.
+#
+# With DRY_RUN=1 it does line 2 in a copy of the tree, prints the checksums, and prints lines 3 to 6. It reads
+# nothing of the network and changes nothing in the tree. A refusal of line 1 that a look at this clone gives is
+# printed, with what a run that is no dry run does, and the dry run goes on.
+#
+# A release that stopped (point 47, "A release that stopped"): the line that a stop prints begins
+# `release: STOPPED` and says which stop it is and what comes next.
+#
+# Two numbers a caller or a test may set, in seconds: RELEASE_PUBLISH_WAIT_SECONDS (how long line 5 waits,
+# 1800) and RELEASE_CI_POLL_SECONDS (15), which `scripts/release-ci-check.sh` reads also.
+#
+# Every line it prints of its own begins `release: `. POSIX sh.
+set -eu
+
+say() { printf 'release: %s\n' "$1"; }
+die() { printf 'release: %s\n' "$1" >&2; exit 1; }
+
+here=$(dirname "$0")
+plugin_json=plugin/.claude-plugin/plugin.json
+version_file=plugin/bin/VERSION
+committed=plugin/bin/checksums.txt
+
+v=${1:-}
+work_item=${work_item:-}
+case ${DRY_RUN:-0} in
+  ''|0|no|false) dry_run=0 ;;
+  *)             dry_run=1 ;;
+esac
+
+# A refusal of line 1. A dry run prints it and goes on.
+refuse() {
+  [ "$dry_run" = 1 ] || die "$1"
+  say "DRY_RUN=1: a run that is no dry run refuses here: $1"
+}
+
+# ci_green <sha>: ci.yml has a green run on the commit. The check's lines of progress go to stdout as they come.
+# When it stops, what it said comes back in $ci_said, and this script puts it into its own one line.
+ci_green() {
+  exec 3>&1
+  if ci_said=$(sh "$here/release-ci-check.sh" "$1" 2>&1 >&3); then
+    exec 3>&-
+    return 0
+  fi
+  exec 3>&-
+  ci_said=$(printf '%s' "$ci_said" | tail -n 1)
+  ci_said=${ci_said#release-ci: }
+  return 1
+}
+
+# ---- 1. the refusals ----------------------------------------------------------------------------------------
+# The first look holds the whole text: grep reads a line at a time, and a version of two lines is none.
+case $v in
+  ''|*[!0-9.]*) die "not a version <n>.<n>.<n>: it is empty, or it has a character that no version has (usage: make release version=<n>.<n>.<n> work_item=<n>)" ;;
+esac
+printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || die "not a version <n>.<n>.<n>: '$v' (usage: make release version=<n>.<n>.<n> work_item=<n>)"
+limit=${RELEASE_PUBLISH_WAIT_SECONDS:-1800}
+poll=${RELEASE_CI_POLL_SECONDS:-15}
+# `scripts/release-ci-check.sh` holds that the poll is at least 1, before any wait of this script.
+for n in "$limit" "$poll"; do
+  case $n in
+    ''|*[!0-9]*) die "RELEASE_PUBLISH_WAIT_SECONDS and RELEASE_CI_POLL_SECONDS are whole numbers of seconds (got '$n')" ;;
+  esac
+done
+[ "$v" != 0.0.0 ] || die "0.0.0 is the version of no release: it cannot be released"
+case $work_item in
+  ''|*[!0-9]*) die "work_item is the number of the release's work item on the board, and it is '$work_item' (usage: make release version=<n>.<n>.<n> work_item=<n>)" ;;
+esac
+for f in go.mod CHANGELOG.md "$version_file" "$plugin_json" "$committed"; do
+  [ -f "$f" ] || die "run this from the repository's root: there is no $f here"
+done
+git rev-parse --git-dir >/dev/null 2>&1 || die "this is no git repository"
+
+[ -z "$(git status --porcelain --untracked-files=normal)" ] || refuse "the tree is not clean (git status shows changed or untracked files): commit them or take them away first"
+branch=$(git branch --show-current)
+[ "$branch" = master ] || refuse "a release is made on master, and this is the branch '$branch'"
+if [ "$dry_run" = 1 ]; then
+  say "DRY_RUN=1: a run that is no dry run fetches origin here, with its tags, and refuses when master is not origin's or the tag v$v is on origin"
+else
+  # git's own lines stay out: a refusal is one line. Every tag of origin is here after the second fetch, so
+  # the look for the tag below finds a tag that is here or on origin.
+  git fetch --quiet origin master 2>/dev/null || die "cannot fetch origin's master"
+  git fetch --quiet --tags origin 2>/dev/null || die "cannot fetch origin's tags"
+  [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/master)" ] || die "master is not origin's master: pull or push first, so that ci.yml has a run of the commit this release starts from"
+fi
+if git rev-parse --quiet --verify "refs/tags/v$v" >/dev/null; then
+  refuse "the tag v$v is there already: a release tag is never changed, so the next release is the next version"
+fi
+grep -q "^## \[$v\]" CHANGELOG.md || refuse "CHANGELOG.md has no section '## [$v]': write the release's section first"
+start=$(git rev-parse HEAD)
+if [ "$dry_run" = 1 ]; then
+  say "DRY_RUN=1: a run that is no dry run reads ci.yml's run on $start here, waits for one in progress, and refuses unless it is green"
+else
+  ci_green "$start" || die "no green run of ci.yml on the commit this release starts from, and nothing is changed: $ci_said"
+fi
+# step-5c-takes-this-out: begin
+if [ "$dry_run" = 0 ]; then
+  die "the marketplace's step is not built (Step 5c of the plan): no release is cut before it, and nothing is changed. DRY_RUN=1 shows what a release does"
+fi
+# step-5c-takes-this-out: end
+
+# ---- with DRY_RUN=1: line 2 in a copy of the tree, and lines 3 to 6 as text ----------------------------------
+if [ "$dry_run" = 1 ]; then
+  copy=$(mktemp -d "${TMPDIR:-/tmp}/tally-release-dry-run.XXXXXX") || die "cannot make a directory for the copy of the tree"
+  # The copy is a directory that mktemp made, and this run removes it at its end.
+  trap 'rm -rf "$copy"' EXIT
+  # dash does not run its EXIT trap when a signal ends it: so a signal ends this shell by `exit`.
+  trap 'exit 1' HUP INT TERM
+  # The tree as it is: the tracked files, and the untracked ones that git does not ignore.
+  git ls-files -z --cached --others --exclude-standard | tar --null -T - -cf - | tar -xf - -C "$copy" || die "cannot copy the tree"
+  # One chain of `&&`: `set -e` does not hold inside a subshell that is the left side of `||`, and a `cd` that
+  # failed would else write the version into the tree itself.
+  (
+    cd "$copy" &&
+      sed -i.bak -E "s/^([[:space:]]*\"version\":[[:space:]]*)\"[^\"]*\"/\1\"$v\"/" "$plugin_json" &&
+      rm -f "$plugin_json.bak" &&
+      printf '%s\n' "$v" > "$version_file" &&
+      make cross version="$v" >/dev/null
+  ) || die "DRY_RUN=1: line 2 failed in the copy of the tree"
+  say "DRY_RUN=1: 2. the version $v in $version_file and $plugin_json, the four binaries, and these lines for $committed:"
+  cat "$copy/dist/checksums.txt"
+  say "DRY_RUN=1: 3. make push message=\"$work_item: Release $v\", and a wait for a green run of ci.yml on that commit"
+  say "DRY_RUN=1: 4. git tag -a v$v -m v$v on that commit, and git push origin v$v"
+  say "DRY_RUN=1: 5. a wait until release.yml has published the release v$v with its five files"
+  say "DRY_RUN=1: 6. the marketplace file with that commit, and make push message=\"$work_item: Point the marketplace at $v\" (Step 5c of the plan: not built)"
+  say "DRY_RUN=1: nothing is changed in the tree, and no tag is made"
+  exit 0
+fi
+
+# ---- 2. the version, the binaries, the checksums -------------------------------------------------------------
+sed -i.bak -E "s/^([[:space:]]*\"version\":[[:space:]]*)\"[^\"]*\"/\1\"$v\"/" "$plugin_json"
+rm -f "$plugin_json.bak"
+manifest=$(sed -nE 's/^[[:space:]]*"version":[[:space:]]*"([^"]*)".*/\1/p' "$plugin_json")
+[ "$manifest" = "$v" ] || die "the version did not go into $plugin_json (it reads '$manifest'): \"version\" must start a line of its own"
+printf '%s\n' "$v" > "$version_file"
+make cross version="$v"
+cp dist/checksums.txt "$committed"
+say "2. $version_file and $plugin_json hold $v, and $committed has the four binaries' lines"
+
+# ---- 3. the release commit, and its run ----------------------------------------------------------------------
+if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+  if ! make push message="$work_item: Release $v"; then
+    if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
+      # No commit is made: the three files go back to what the commit holds.
+      git checkout -- "$version_file" "$plugin_json" "$committed"
+      die "STOPPED: make push failed before the release commit, and no tag is made. The version files and the checksums are as they were. Mend what failed, and run the same command again"
+    fi
+    die "STOPPED: the release commit is made and is not on origin, and no tag is made. Push it with git push, and run the same command again"
+  fi
+  say "3. the release commit is pushed"
+else
+  # A run before this one stopped after its push: the tree holds the release already.
+  say "3. nothing to commit: this commit holds the release $v already, and origin has it"
+fi
+release_commit=$(git rev-parse HEAD)
+ci_green "$release_commit" || die "STOPPED: the run of ci.yml on the release commit is not green, and no tag is made ($ci_said). For a test that fails now and then: run the job again, and then this command again. For a fault: take the release commit back with git revert and make push, mend the fault, and release again under the same version"
+say "3. ci.yml is green on the release commit $release_commit"
+
+# ---- 4. the tag ----------------------------------------------------------------------------------------------
+git tag -a "v$v" -m "v$v" "$release_commit"
+if ! git push origin "v$v"; then
+  # The tag is here and not on origin: it goes away here, so that the same command can run again.
+  git tag -d "v$v" >/dev/null
+  die "STOPPED: the tag v$v could not be pushed, and it is taken away here: origin has no tag, and nothing is published. Run the same command again"
+fi
+say "4. the tag v$v is pushed: release.yml builds the binaries again, holds them to $committed, and publishes"
+
+# ---- 5. the release is published -----------------------------------------------------------------------------
+failed="STOPPED: the tag v$v is pushed and release.yml failed: nothing is published, and the marketplace is not moved, so members stay where they were. The tag stays. The next try is the next version"
+waited=0
+while :; do
+  # A published release answers by its tag: a draft does not. `false 5` is published, with its five files.
+  state=$(gh api "repos/{owner}/{repo}/releases/tags/v$v" --jq '[(.draft | tostring), (.assets | length | tostring)] | join(" ")' 2>/dev/null) || state=
+  [ "$state" != "false 5" ] || break
+  run=$(gh run list --workflow release.yml --commit "$release_commit" --limit 20 --json databaseId,status,conclusion \
+    --jq 'sort_by(.databaseId) | last | select(. != null) | [.status, (if (.conclusion // "") == "" then "-" else .conclusion end)] | join(" ")' 2>/dev/null) || run=
+  case $run in
+    "completed success") ;;
+    "completed "*) die "$failed" ;;
+  esac
+  [ "$waited" -lt "$limit" ] || die "STOPPED: the tag v$v is pushed, and the release is not published after ${limit}s. Look at release.yml's run. When it failed: nothing is published, and the next try is the next version"
+  sleep "$poll"
+  waited=$((waited + poll))
+done
+say "5. the release v$v is published with its five files"

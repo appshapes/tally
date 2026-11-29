@@ -1,0 +1,181 @@
+# The release workflow (the plan's point 47, "The release workflow"). The model is Brigade's release.yml at its
+# release 0.62.0, without goreleaser, the other packages and the release notes.
+#
+# On a tag `v*`, which `make release` pushes (scripts/release.sh) and nobody pushes by hand:
+#   - the tag's commit is on `master`, and ci.yml is green on it;
+#   - plugin/bin/VERSION and plugin.json hold the tag's version;
+#   - `make cross` gives the checksums that are committed, byte for byte;
+#   - then it publishes the release with the four binaries and checksums.txt: made as a draft, and published
+#     when the five files are on it. A step that fails publishes nothing and leaves no draft.
+#
+# Started by hand it is a rehearsal and never publishes. It takes one input, `version`, which stands in the
+# place of the tag's version, and it runs on the branch it is started on. The line about `master` and ci.yml is
+# printed and not held, because a rehearsal's commit is on a scratch branch. Every other line is held, and the
+# last step prints what it would publish.
+#
+# Two jobs, so that a rehearsal holds no token that can write. `check` builds and checks with a token that can
+# only read. `publish` has `contents: write`, runs only for a tag, and builds and checks again by itself: it
+# publishes the bytes that it held to the committed checksums, and takes no file from the other job.
+# No secret is read: both jobs use the workflow's own token.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "A rehearsal, which publishes nothing: the version in the place of the tag's version (<n>.<n>.<n>)"
+        required: true
+        type: string
+
+# One run for each tag or branch at a time, in a queue, never cancelled. GitHub can deliver the push of a tag
+# two times: the second run waits for the first, finds the tag published and does nothing more.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # The wait for ci.yml's run is four minutes at most, and the build is about one minute.
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      published: ${{ steps.published.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The version of this run
+        id: version
+        # The input goes in as a variable, never as text of the script.
+        env:
+          RELEASE_INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            v=$RELEASE_INPUT_VERSION
+            echo "A rehearsal for the version '$v' on $GITHUB_REF_NAME: nothing is published."
+          else
+            v=${GITHUB_REF_NAME#v}
+          fi
+          printf '%s\n' "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "not a version <n>.<n>.<n>: '$v'" >&2; exit 1; }
+          [ "$v" != 0.0.0 ] || { echo "0.0.0 is the version of no release" >&2; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Is this tag published already?
+        id: published
+        # The endpoint by tag answers for a published release only: a draft gives 404. Yes means that a run
+        # before this one, on the same tag, published it. Then every later step does nothing.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ] && draft=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq .draft) && [ "$draft" = false ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "${GITHUB_REF_NAME} is published already: this run is a second delivery of the tag's push, and does nothing more."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: The tag's commit is on master, and ci.yml is green on it
+        if: steps.published.outputs.exists != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha=$(git rev-parse HEAD)
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "A rehearsal: this line is printed and not held. For a tag, the commit $sha must be on master, with a green run of ci.yml."
+            exit 0
+          fi
+          standing=$(gh api "repos/${GITHUB_REPOSITORY}/compare/${sha}...master" --jq .status) || { echo "could not ask GitHub how master stands to $sha: nothing is published" >&2; exit 1; }
+          case $standing in
+            ahead|identical) echo "$sha is on master" ;;
+            *) echo "$sha is not on master (master is '$standing' to it): nothing is published. A release is tagged from master by make release, never by hand" >&2; exit 1 ;;
+          esac
+          RELEASE_CI_APPEAR_SECONDS=60 RELEASE_CI_WAIT_SECONDS=180 sh scripts/release-ci-check.sh "$sha"
+      - uses: actions/setup-go@v7
+        if: steps.published.outputs.exists != 'true'
+        with:
+          go-version-file: go.mod
+      - name: The version's line - plugin/bin/VERSION and plugin.json hold this version
+        if: steps.published.outputs.exists != 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          have=$(cat plugin/bin/VERSION)
+          [ "$have" = "$RELEASE_VERSION" ] || { echo "plugin/bin/VERSION holds '$have', and this run is for $RELEASE_VERSION" >&2; exit 1; }
+          manifest=$(sed -nE 's/^[[:space:]]*"version":[[:space:]]*"([^"]*)".*/\1/p' plugin/.claude-plugin/plugin.json)
+          [ "$manifest" = "$RELEASE_VERSION" ] || { echo "plugin.json holds '$manifest', and this run is for $RELEASE_VERSION" >&2; exit 1; }
+          echo "plugin/bin/VERSION and plugin.json hold $RELEASE_VERSION"
+      - name: A fresh build gives the committed checksums, byte for byte
+        if: steps.published.outputs.exists != 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          make cross version="$RELEASE_VERSION"
+          echo "--- dist/checksums.txt, this runner's build"
+          cat dist/checksums.txt
+          echo "--- plugin/bin/checksums.txt, as committed"
+          cat plugin/bin/checksums.txt
+          cmp dist/checksums.txt plugin/bin/checksums.txt
+          echo "the two are the same, byte for byte"
+      - name: A rehearsal - what a tag's run would publish
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          echo "A tag v$RELEASE_VERSION would publish the release v$RELEASE_VERSION with these five files:"
+          ls -l dist/tally_"$RELEASE_VERSION"_darwin_amd64 dist/tally_"$RELEASE_VERSION"_darwin_arm64 dist/tally_"$RELEASE_VERSION"_linux_amd64 dist/tally_"$RELEASE_VERSION"_linux_arm64 dist/checksums.txt
+          echo "This run is a rehearsal: nothing is published, and the job that publishes does not run."
+
+  publish:
+    needs: check
+    # Only for a tag, and only when no run before this one published it.
+    if: github.event_name == 'push' && needs.check.outputs.published != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Build again, and hold the build to the committed checksums
+        # This job publishes the files that it built and checked by itself.
+        run: |
+          [ "v$RELEASE_VERSION" = "$GITHUB_REF_NAME" ] || { echo "the version '$RELEASE_VERSION' is not the tag's, $GITHUB_REF_NAME" >&2; exit 1; }
+          make cross version="$RELEASE_VERSION"
+          cmp dist/checksums.txt plugin/bin/checksums.txt
+      - name: Make the release as a draft, with its five files
+        # --verify-tag: the release is for the tag that is there, and gh never makes a tag.
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" \
+            --notes "Tally $RELEASE_VERSION: the plugin's binaries for macOS and Linux, and their checksums. The changes are in CHANGELOG.md, in the section [$RELEASE_VERSION]." \
+            "dist/tally_${RELEASE_VERSION}_darwin_amd64" "dist/tally_${RELEASE_VERSION}_darwin_arm64" \
+            "dist/tally_${RELEASE_VERSION}_linux_amd64" "dist/tally_${RELEASE_VERSION}_linux_arm64" dist/checksums.txt
+      - name: Publish, when the five files are on the draft
+        id: publish
+        run: |
+          id=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq "[.[] | select(.draft == true and .tag_name == \"${GITHUB_REF_NAME}\")] | if length == 1 then .[0].id else empty end")
+          [ -n "$id" ] || { echo "there is not one draft of ${GITHUB_REF_NAME}: nothing is published" >&2; exit 1; }
+          names=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${id}" --jq '[.assets[] | select(.state == "uploaded") | .name] | sort | join(" ")')
+          want="checksums.txt tally_${RELEASE_VERSION}_darwin_amd64 tally_${RELEASE_VERSION}_darwin_arm64 tally_${RELEASE_VERSION}_linux_amd64 tally_${RELEASE_VERSION}_linux_arm64"
+          [ "$names" = "$want" ] || { echo "the draft holds '$names', and a release holds '$want': nothing is published" >&2; exit 1; }
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${id}" -F draft=false -f make_latest=true --jq '"published: " + .html_url'
+      - name: Take the draft away
+        # Whenever the step that publishes did not end well: after a step that failed, and also after a run
+        # that was cancelled or that ran out of time, where `failure()` alone does not hold.
+        # Drafts only, by their ids: never a release by its tag, which could be a published one. `|| true`:
+        # this step never hides the failure that came before it.
+        if: ${{ always() && steps.publish.outcome != 'success' }}
+        run: |
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.draft == true and .tag_name == \"${GITHUB_REF_NAME}\") | .id" \
+            | while read -r id; do
+                echo "taking away the draft ${id} of ${GITHUB_REF_NAME}"
+                gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${id}" || true
+              done || true

@@ -11,4 +11,15 @@ A section opens with who must act: what each of the three has to do when the rel
 - **Team Admin:** nothing.
 - **Project Owner:** nothing.
 
-Nothing is released yet.
+Nothing is released yet. The first release holds:
+
+- **The plugin `tally` for Claude Code**, on macOS and Linux. It counts the time and the tokens of each work
+  item from a member's own sessions, with no background process and nothing sent to a server.
+- **The commands** `tally on`, `tally off`, `tally`, `tally report` and `tally version`. A report can
+  group by roadmap item, tag or model, show how many work items the board has, and show Claude Code's own
+  total for a session.
+- **The launcher**, `plugin/bin/tally`. At a session's start, or at a member's first command, it fetches the
+  release's binary for the machine, checks it against the checksums in the plugin, and runs it. It makes that
+  one request for each version, and one more only after a fetch that did not put the binary in its place.
+- **The release's binaries**: four files, for `darwin` and `linux`, `arm64` and `amd64`, with their
+  checksums. A build of the same source and version gives the same bytes on each machine.
