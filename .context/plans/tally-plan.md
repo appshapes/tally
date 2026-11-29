@@ -796,8 +796,8 @@ Settled on 2026-11-28 for step 5, with the owner's rulings of that day on work i
 and 3, and the comments on the work item) and the facts of experiment E5:
 
 47. **A release that others can install.** Only this repository changes. A release is the owner's to call:
-    the steps 5a to 5c make one possible and cut none (with Steps 5a.1 to 5a.4, the corrections of the
-    reviews of Steps 5a to 5a.3).
+    the steps 5a to 5c make one possible and cut none (with Steps 5a.1 to 5a.4 and Step 5b.1, the
+    corrections of the reviews).
     - **What a member gets.** The plugin's files of the last release's commit, and that release's binary
       from this repository's release page. Nothing of what `master` holds since. Brigade's marketplace
       names its plugin by a path on the default branch, and installs took unreleased skills that way
@@ -962,7 +962,10 @@ and 3, and the comments on the work item) and the facts of experiment E5:
       `master`, and `ci.yml` is green on it; `plugin/bin/VERSION` and `plugin.json` hold the tag's
       version; `make cross` gives the checksums that are committed, byte for byte; then it publishes
       the release with the four binaries and `checksums.txt`: made as a draft, and published when the
-      five files are on it. A step that fails publishes nothing and leaves no draft.
+      five files are on it. A step that fails publishes nothing and takes its draft away. A run that
+      is lost can leave a draft. A run that a person starts again for that tag takes it away first.
+      Else it stays until a person removes it (corrected at the review of Step 5b, 2026-11-29; the
+      text before said "leaves no draft"; Step 5b.1's line 6 builds it).
       **Started by hand it is a rehearsal and never publishes** (made exact on 2026-11-28; the text
       before said "with `dry_run`, on any commit", and no commit at `0.0.0` can pass the lines about
       the version and the checksums). It takes one input, `version`, which stands in the place of the
@@ -2068,6 +2071,22 @@ more line here.
 - Row T-54 has no statement that the tree does not support. The driver's text has the two statements of
   line 3.
 
+**Reviewed on 2026-11-29** by Frank's session `reviewer-session-usage-frank`, on commit bc05721. Each
+"Done when" line holds, and nothing is to correct. The corrections of the reviews of Steps 5a to 5a.3 are
+complete. The review:
+
+- `make check` passes and ci is green. The launcher's tests passed three times with the race detector.
+  `git diff 4083a70 bc05721 -- plugin/bin/tally` is empty.
+- By a read: `untilEnded` clears its deadline; `look` gives what it saw, with its error; `left` gives
+  KILL only for EAGAIN; the cleanup reports an error with `Errorf`, and defers the collect and the close.
+- The decision made wrong for this review (KILL after an error) fails
+  `TestTheEndOfATestSendsKillOnlyWithAProof`.
+- 27 rules of the launcher broken one at a time: the tests caught 26, as before. No process of a test
+  was left.
+- Row T-54 is corrected, and the driver's text has its two limits.
+- The second reader's report on Step 5a.3 did not come before Step 5a.4 corrected that code. The
+  reviewing session told that reader to leave it.
+
 ### Step 5b. The release's build, script and workflow (work item 542)
 
 Not before Step 5a.2 is pushed with ci green. It does not wait for the review of Step 5a.2, because
@@ -2129,9 +2148,114 @@ Asked and answered on 2026-11-29, before the build:
 **Stop and ask if** the checksums of this machine and of CI's runner differ; or a step needs a secret, a
 token or a permission that the workflow's own token does not have.
 
+**Reviewed on 2026-11-29** by Frank's session `reviewer-session-usage-frank`, on commits 9e1d8ce and
+fd74026. Each "Done when" line holds, and no path of this step can cut a release. Six things are to
+correct before Step 5c: Step 5b.1, below. None lets a wrong binary out: each is about a run that fails
+on its way. The review:
+
+- `make check` passes in 73 seconds. Ci's job took 132 seconds on 9e1d8ce and 102 on fd74026. Origin has
+  `master` alone, no tag and no release.
+- `make cross version=0.0.1` two times in a copy of the tree: the same four files and checksums. `file`
+  names each platform, and the binary for this machine prints `tally 0.0.1`.
+- The rehearsal, read on GitHub: run 46289676992 is green, with the job `publish` skipped. Run
+  46289792574 failed at the step of the version's line. The runner's four checksums are those of the
+  review's own build on this machine.
+- In a scratch clone with an origin of its own: nine refusals of line 1, each one line, and the tree
+  and the tags as they were. The dry run prints the four checksums and lines 3 to 6, and changes
+  nothing. Three cases of `make checksums-check` are as the step says.
+- The release script and the workflow, read whole. A start by hand holds no token that can write. The
+  job `publish` runs for a tag alone and builds again by itself. The repository's ruleset
+  `protect-release-tags` forbids a change and a removal of a tag `v*`.
+- The reviewing session accepts the builder's six calls, a to f in its message of that day: a dry run that reads nothing of the network; tests of lines 2
+  to 5 that take the refusal out in a scratch copy, by the two marks; three stops more; `GOENV=off` and
+  `GOWORK=off`; a scratch tree at `0.0.0` for the tests; and a workflow that holds the version's form
+  first.
+- `frank-brigade-codex-reviewer` (Codex CLI) read the step for its trust boundary, at Frank's word to
+  use his other sessions. It sent seven findings as faults and one as an assumption. Lines 1 to 6 below
+  are its seven faults: line 5 has two of them. The reviewing session confirmed lines 1 and 5 by runs,
+  and lines 2, 3, 4 and 6 by a read.
+- **Recorded, with no change asked.** The Makefile puts `version` and `work_item` into its recipe as
+  text, as Brigade's does: the person who runs `make` writes them. The ruleset does not stop a person
+  who makes a tag `v*` by hand. Such a tag runs the workflow. The workflow publishes only for a commit
+  on `master` with a green run, the version files and the checksums of a release.
+- Not checked: the job `publish`, which a tag alone runs; the real `make push` inside the script; the
+  cases of `make checksums-check` with a tag, and the 821 lines of `release_test.go`, but for their
+  pass. The second reader, `frank-brigade-agy-neon`, was asked to read the tests: a fault that it finds
+  is one more line of Step 5b.1.
+
+### Step 5b.1. The corrections of the review of Step 5b (work item 542)
+
+The Makefile, the two release scripts, the workflow and their tests. No release is cut, and no tag is
+pushed. Step 5c does not start before this step is reviewed.
+
+**Do.**
+
+1. **A variable of `make` changes the bytes.** `go_build_flags`, `go_build_env`, `release_targets` and
+   `sha256` are plain variables. A value from the command line or from `MAKEFLAGS` takes their place:
+   with `go_build_flags=-buildvcs=false` the four checksums differ (measured both ways). In a release,
+   the local gate then passes with the same value, ci is red on the release commit, and the script
+   stops with no tag: the release commit is then taken back. Make the four hold against the command
+   line and the environment. `override` does so with the `make` 3.81 of macOS also.
+2. **A build that fails in line 2 leaves the tree changed.** `scripts/release.sh` writes the two version
+   files and then runs `make cross`. When the build fails, `set -e` ends the script with no line, and
+   the next run refuses a tree that is not clean. Also, the stop after `make push` puts the three files
+   back with `git checkout --`, which takes them from the index. A file that `make push` had staged
+   stays as it is, and the line says that the files are as they were. For each failure before the
+   release commit: put the three files back from the commit, in the index and in the tree. Then print
+   a line that begins `release: STOPPED`.
+3. **A push of the tag whose answer is lost.** When `git push origin v<v>` fails, the script takes the
+   tag away here and says that origin has no tag. Origin can have it. Ask origin for the tag's commit
+   first. There are four cases.
+   - Origin has the tag on the release commit: go on to line 5.
+   - Origin has the tag on another commit: stop, and name the two commits.
+   - Origin has no tag: take the tag away here, as today. The same command can run again.
+   - Origin does not answer: take the tag away here. The line says that the tag's state on origin is
+     not known, and how to look before the same command runs again.
+   In line 5, count only a run of `release.yml` that a push started: a rehearsal by hand on the same
+   commit is no run of the tag.
+4. **`gh` reads the runs of a repository that nobody named.** `scripts/release-ci-check.sh` and line 5
+   of the release script call `gh` with no repository. `gh` then takes it from `GH_REPO` or from the
+   clone's remotes. The scripts take the name from origin's address and give it to each call of `gh`.
+   A `GH_REPO` of the caller's environment does not count. `gh api` has no flag for it, and it reads
+   `GH_REPO`: so the scripts set that variable themselves. In the workflow the name is
+   `GITHUB_REPOSITORY`. An origin whose address names no GitHub repository is a refusal.
+5. **Two checks take more than they say.** The look for the changelog's section is a pattern, and its
+   dots stand for any character: `## [1-2-3]` passes for 1.2.3 (measured). Look for the heading's own
+   text. The workflow's look at the version reads a line at a time: a value of two lines passes when
+   one line is a version (measured). Refuse a value with a character that no version has first, as
+   `scripts/release.sh` does. Put that check into a script that the workflow runs, so that a test can
+   run it.
+6. **A draft that a lost run leaves.** The workflow takes its draft away when a step fails. A run whose
+   runner is lost, or that runs out of time, can leave a draft, and no step of that run can prevent
+   it. A run that a person starts again for that tag then fails one time at that draft. Before it
+   makes its draft, the job takes away each draft of its tag. Correct the workflow's comment to what
+   holds. A tag whose run failed gets no second run by the script: its next try is the next version.
+   So the script's line for that stop also says that a draft of that tag can stay, and how to look.
+
+**Done when** each line below holds; a line that is no test has its output in the landing comment.
+
+- `make check` passes, and ci is green.
+- A test: for each of the four variables of line 1, `make cross` with the variable set on the command
+  line, and with it set in `MAKEFLAGS`, gives the same `dist/checksums.txt` as with none.
+- Tests, with the refusal taken out by its two marks: a build that fails, and a `make push` that fails
+  after it staged the files, each leave the tree and the index as the commit has them, and print the
+  stop's line.
+- Tests of line 3's four cases, with stand-ins for the push and for origin's answer. A rehearsal's run
+  on the release commit does not count in line 5.
+- A test: with another `GH_REPO` in the caller's environment, each call of `gh` by the two scripts has
+  the name from origin's address.
+- Tests: `## [1-2-3]` is no section for 1.2.3; the version's script refuses a value of two lines.
+- The rehearsal again, on a scratch branch that is removed afterwards, because the workflow changed:
+  green with the `version` `0.0.1`, and nothing published.
+- By a read: the job `publish` takes the drafts of its tag away before it makes its own; the comment
+  says what holds; the stop's line names the draft.
+
+**Stop and ask if** a line needs a secret, a token or a permission that the workflow's own token does
+not have, or a change of a ruleset.
+
 ### Step 5c. The marketplace, the page and the record (work item 542)
 
-Not before Step 5b is reviewed.
+Not before Step 5b.1 is reviewed.
 
 **Do.** Of point 47: "The marketplace file", line 6 of "The release's steps" with `make release-pin`, and
 the last line of "`make checksums-check`", which is the marketplace's. Take out the refusal that Step 5b
