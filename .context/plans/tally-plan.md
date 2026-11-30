@@ -22,7 +22,8 @@ them is [ADR 0001](../../docs/decisions/0001-keep-time-and-tokens-per-work-item-
    the review**: a sentence of `invariants.md`, a change in Brigade, a release, making the repository
    public, closing a work item and adding one to the board. The reviewing session does not rule on any of
    them: it asks him, with `brigade decision --to <his roster label> --card <work item>`, and his answer
-   is a comment on the work item. Two things he handed to Frank's side later that day (section 8, point
+   is a comment on the work item. (On 2026-11-30 he answered in Slack, and the reviewing session wrote
+   his words into the comments: section 8, points 9 to 11.) Two things he handed to Frank's side later that day (section 8, point
    8): the one question on a bullet of `invariants.md`, which the reviewing session decided that same day,
    and the reading of the repository before it is public.
 4. Build only what the step names. No option, flag, file or command that this plan does not name.
@@ -2719,7 +2720,12 @@ the board's list for finished work. **The first release is not part of it.** It 
 reads the repository for what should not be public and reports to him (section 8, point 8). Then he makes
 the repository public, and then he calls
 `make release version=0.1.0 work_item=<the release's work item>`, and the README's status line changes in
-the commit that names the changelog's section.
+the commit that names the changelog's section. More texts change in that same commit. The report of the
+read before public names three in its section 3: `CLAUDE.md`, lines 4 and 5, and `AGENTS.md`, line 11,
+which say that nothing is released; and one sentence under `## [Unreleased]` in `CHANGELOG.md`, "It runs
+only when a hook runs". A member's command runs Tally also, so the release's section says there that
+nothing of Tally runs by itself. The reviewing session found one more after the report: in that
+section the line "Nothing is released yet. The first release holds:".
 
 ## 6. What to carry over from Brigade's removed build
 
@@ -2793,8 +2799,9 @@ have no word.
 
 ## 8. The owner's to decide
 
-**Ruled on 2026-11-28, and point 9 on 2026-11-30.** Each point but the ninth was put to the owner by
-itself, in the conversation of his session `reviewer-session-usage-rjae`. The question and the option he
+**Ruled on 2026-11-28, and points 9 to 11 on 2026-11-30.** Each of the points 0 to 7 was put to the
+owner by itself, in the conversation of his session `reviewer-session-usage-rjae`; the points 8 to 11
+say where their answers were given. The question and the option he
 chose, in the words put to him, are in a comment on the work item named.
 
 0. **What Tally does about the calls the transcript does not show** (section 3: about 5 percent of the output
@@ -2889,7 +2896,32 @@ a later step of Tally (step 8); and this session goes on as the reviewing sessio
    with its decision record, ADR 0008. No code changes. ADR 0001 keeps its Decision: a step that builds
    sharing (section 7, point 6) changes the bullet again, at the owner's word.
 
-No point of this section waits for the owner, and none waits for the reviewing session. **Open with the
-owner, and no point of this section**: his choices on what the read before public found (the report is a
-comment of 2026-11-30, 01:57 UTC, on work item 542). They are put to him one at a time since that day, and
-each answer is a comment on that work item.
+10. **The first sentence of `invariants.md`.** It says: "The first seven are the owner's rules of
+    2026-11-27 (ADR 0001)." Since Step 5c (commit 3f0ba59) the second rule has words of ADR 0007, and
+    since point 9 the seventh has words of ADR 0008. **Ruled on 2026-11-30: the page takes one sentence
+    more** (a comment of that day, 16:43 UTC, on work item 542, with the question as it was put). Of the
+    options A (add the sentence), B (leave) and C (his own words), his word in Slack: "A". The page has,
+    after that first sentence and word for word: "The words of the second are of ADR 0007, and the words
+    of the seventh are of ADR 0008." The two names are links. It is no rule, and it has no decision
+    record of its own. The change is in the commit of the execution log's row T-76.
+11. **What the read before public found, and that was the owner's choice.** The report (a comment of
+    2026-11-30, 01:57 UTC, on work item 542) has twelve such things in its section 2, each with a
+    recommendation. None is a secret. **Ruled on 2026-11-30**, in the same Slack message as point 10:
+    "use your recommended option for the remainder of open questions. Pause only if you truly require my
+    input." The reviewing session reads "the remainder" as those twelve: they were the open items of
+    its message to him. So the recommendation holds for each, and the comment of 16:43 UTC lists them.
+    - Eight are "leave".
+    - The second and the sixth named two ways: "leave, or put the Slack quote in other words", and
+      "leave, or round them". The reviewing session took the first, "leave", and told the owner so.
+    - The third was done at commit a343612. The versions of the log before that commit keep the
+      words, in the git history.
+    - The ninth says more: Brigade's released launcher calls `curl` with no `-q`, and the
+      recommendation is "correct Brigade's launcher, then leave". Work item 549 of the board has the
+      correction. It is a change in Brigade and no part of this plan; it is not started, and who works
+      it is Frank's word. This plan does not make the public repository wait for it: the fault needs a
+      file in the member's own home, and Brigade's code is public already. The owner is told so.
+
+    So nothing is taken out of the repository before it is public.
+
+No point of this section waits for the owner, and none waits for the reviewing session. **What is still
+the owner's own action**: to make the repository public, and to call the first release.

@@ -1,6 +1,8 @@
 # Invariants: what Tally is, what it reads, what it never does
 
 The first seven are the owner's rules of 2026-11-27 ([ADR 0001](../../decisions/0001-keep-time-and-tokens-per-work-item-in-a-plugin-beside-brigade.md)).
+The words of the second are of [ADR 0007](../../decisions/0007-release-through-a-marketplace-that-pins-the-plugin-to-the-releases-commit.md),
+and the words of the seventh are of [ADR 0008](../../decisions/0008-say-in-the-rule-on-sharing-what-the-launcher-downloads.md).
 A change to any rule here is the owner's alone.
 
 - **Tally is not Brigade.** It adds nothing to Brigade and changes no Brigade output: nothing of it shows in
