@@ -2679,6 +2679,41 @@ not have, or a change of a ruleset.
 and each new test against its broken rule. It asks no other session. A fault that it finds is corrected
 before a release, as `conventions.md` says of what a review finds. A limit that is no fault is recorded.
 
+**Reviewed on 2026-11-29** by Frank's session `reviewer-session-usage-frank`, on commit 606c0c5, alone, as
+the paragraph above says. Each "Done when" line holds, and the review found no fault. Nothing is left to
+correct before a release. The review:
+
+- `make check` passes in the review's clone, and ci is green (run 46329590222). Origin has `master`
+  alone, no tag and no release.
+- By a read of the diff: each of the six lines is built as the step says. By a run:
+  `scripts/release-version.sh` refuses `0.0.01`, `00.1.0`, `0.0.00` and `0.01.0`, and takes `0.10.0`,
+  `10.0.0` and `0.0.100`.
+- The reviewing session broke 42 rules of the five scripts, one at a time on a copy of the tree
+  (`scripts/review/step-5c/break-rules.py`, brought up to this commit). A test fails for 38. Each rule
+  of this step's six lines is among the 38: the four lines of `higher`, the first line of each of the
+  three traps, the look at the commit's own file, the line for a tree with no change, and `back`. In
+  the 42 runs, which are a load of their own, no test failed that the broken rule does not touch.
+- The load run of line 6, by the review: `dry-run-under-load.sh` with 12 processes and a count of 30
+  had 0 of 2,160 cases that failed.
+- A control of the review's own for the first thing that the builder recorded
+  (`scripts/review/step-5c/signal-in-the-wait-for-ci.go.txt`): a signal to the group alone, as Ctrl-C
+  sends it, in the release's wait for `ci.yml`. That wait is in a `$(...)` of the script. In 60 runs,
+  in two shells and with INT and TERM, each run printed one STOPPED line and made no tag. So the fork
+  that runs the trap in bash 3.2 is a fork at its start, as the builder's driver has it: the long wait
+  is no such moment.
+- The reviewing session accepts the six calls of the builder's message of that day, a to f. Call b is
+  right: the commit's own file says whether the marketplace's commit is made, and a tree does not.
+- Recorded, with no change asked. The builder's four: in bash 3.2 a `$(...)` fork at its start can run
+  the trap also, which gives the same line two times and the trap's work two times; no test holds
+  `tidy_dry_run;` in the dry run's signal trap, and the load run is its check; on macOS the tests run
+  `release-pin` in bash under each shell of the test; and a KILL of `release-pin` leaves no line. And
+  of the 42 rules, four pass every test: that the trap of `release-pin` stays to its last line (call
+  d); `tidy_dry_run;` in the signal's trap; the removal of `plugin.json.bak` in `back`; and the line
+  for `0.0.0` in `release_above`, which changes nothing.
+- Not checked, as before: an install over `https` from a public repository; an install with a binary
+  to fetch; the job `publish`; `make release` and `make release-pin` with the real `make push` against
+  GitHub. The first release is the first run of each.
+
 When Step 5c.2 is reviewed, the build of work item 542 is done: write the landing comment and move it to
 the board's list for finished work. **The first release is not part of it.** It is the owner's. Before it, a session of Frank's
 reads the repository for what should not be public and reports to him (section 8, point 8). Then he makes

@@ -1,0 +1,48 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// To run it: copy this file into a copy of the tree, as cmd/tally/review_ci_wait_test.go, and run
+// go test -v -run TestReviewASignalInTheWaitForCI ./cmd/tally there. It takes about two minutes.
+//
+// Review of Step 5c.2: a signal to the group alone, as Ctrl-C sends it, in
+// the release's wait for ci.yml's run on the release commit. How many
+// STOPPED lines come? The wait is in a `$(...)` of the release script.
+func TestReviewASignalInTheWaitForCI(t *testing.T) {
+	for _, shell := range shells() {
+		for _, sig := range theSignals(t, "INT", "TERM") {
+			counts := map[int]int{}
+			for i := 0; i < 15; i++ {
+				s := newScratch(t)
+				s.withSection("0.0.1")
+				s.write(filepath.Join(s.gh, "ci.next"), "104 in_progress - https://example.invalid/run/104\n", 0o600)
+				s.write(filepath.Join(s.tools, "sleep"), "#!/bin/sh\n: > \"$GH_ANSWERS/ci-wait-called\"\nexec \"$REAL_SLEEP\" 3600\n", 0o755)
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+				cmd := s.prepared(ctx, []string{"work_item=542"}, shell, "scripts/release.sh", "0.0.1")
+				var out, errOut bytes.Buffer
+				cmd.Stdout, cmd.Stderr = &out, &errOut
+				run := startInAGroup(t, ctx, cancel, cmd)
+				until(t, "the wait for ci.yml", func() bool { return exists(filepath.Join(s.gh, "ci-wait-called")) })
+				if err := syscall.Kill(-run.group, sig.sig); err != nil {
+					t.Fatal(err)
+				}
+				got, late, _ := run.collect()
+				run.untilEnded("the end of the release")
+				n := strings.Count(errOut.String(), "release: STOPPED")
+				counts[n]++
+				if i == 0 || n != 1 {
+					t.Logf("%s %s: exit %d, late %v, %d STOPPED lines, tags [%s]:\n%s", filepath.Base(shell), sig.name, got.code, late, n, s.git("tag", "-l"), ownLines(errOut.String()))
+				}
+			}
+			t.Logf("%s %s: runs by the number of STOPPED lines: %v", filepath.Base(shell), sig.name, counts)
+		}
+	}
+}
