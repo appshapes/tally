@@ -2755,7 +2755,8 @@ have no word.
    Experiment E5 measured how an install takes a plugin's files, and the marketplace pins the plugin to the
    release's commit for it. Section 4, point 47; Steps 5a, 5a.1, 5b and 5c of section 5.
 6. **Sharing with the team**, off unless a member turns it on. No word: the owner ruled "no shared total for
-   now" (section 8, point 1).
+   now" (section 8, point 1). Until this step, the rule's bullet says that Tally shares nothing (section 8,
+   point 9, ADR 0008); this step changes the bullet again.
 7. **The other harnesses**: Codex CLI, Grok Build, Muse Code, Antigravity CLI. Brigade's removed build has
    readers for the first three (`internal/harness/watch/hostfacts_codex.go`, `hostfacts_muse.go`,
    `grokname.go` at 57b659c8); none was proven live for sums by work item. No word.
@@ -2792,9 +2793,9 @@ have no word.
 
 ## 8. The owner's to decide
 
-**Ruled on 2026-11-28.** Each point was put to the owner by itself, in the conversation of his session
-`reviewer-session-usage-rjae`. The question and the option he chose, in the words put to him, are in a
-comment on the work item named.
+**Ruled on 2026-11-28, and point 9 on 2026-11-30.** Each point but the ninth was put to the owner by
+itself, in the conversation of his session `reviewer-session-usage-rjae`. The question and the option he
+chose, in the words put to him, are in a comment on the work item named.
 
 0. **What Tally does about the calls the transcript does not show** (section 3: about 5 percent of the output
    and the cache reads, and nearly all of the uncached input; after compactions far more: in a session that
@@ -2873,5 +2874,22 @@ a later step of Tally (step 8); and this session goes on as the reviewing sessio
      it public and calling the first release stay the owner's.
    - The work items 543 and 545, which had no word of his: "hand them to Frank for word".
 
-Nothing of this section is open with the owner, and nothing of it is open with the reviewing session:
-the question of point 8's first line is decided.
+9. **The bullet on sharing of `invariants.md`.** It said: "**Sharing is off unless a member turns it on.**
+   With it off, Tally writes only in its own data directory and sends nothing anywhere." The launcher of
+   point 47 downloads the release's binary from GitHub, and Tally has no switch for sharing. The question
+   was put to the owner on 2026-11-28 (a comment of 21:41 UTC on work item 542). The read of the
+   repository before it is public found the same sentence, as the one thing that must change first.
+   **Ruled on 2026-11-30: the bullet takes the draft** (a comment of that day on work item 542, with the
+   question as it was put). His words in Slack, in the thread of the note on that read: "Ask me about
+   the open items, one at a time." To this item, of the options A (take the draft as it is), B (his own
+   words) and C (leave the bullet): "A". The bullet becomes, word for word: "**Tally shares nothing with
+   the team.** It writes only in its own data directory, and it sends nothing of a session anywhere. Its
+   launcher makes one download of the release's binary from GitHub; the README says what that download
+   shows." The change is made by the reviewing session in the commit of the execution log's row T-75,
+   with its decision record, ADR 0008. No code changes. ADR 0001 keeps its Decision: a step that builds
+   sharing (section 7, point 6) changes the bullet again, at the owner's word.
+
+No point of this section waits for the owner, and none waits for the reviewing session. **Open with the
+owner, and no point of this section**: his choices on what the read before public found (the report is a
+comment of 2026-11-30, 01:57 UTC, on work item 542). They are put to him one at a time since that day, and
+each answer is a comment on that work item.

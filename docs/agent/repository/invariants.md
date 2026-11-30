@@ -17,8 +17,9 @@ A change to any rule here is the owner's alone.
 - **It reads at the end of a turn**, never on a clock.
 - **No price table.** Tally reports tokens. It shows a cost only where the harness itself states one, and says
   whose figure it is.
-- **Sharing is off unless a member turns it on.** With it off, Tally writes only in its own data directory and
-  sends nothing anywhere.
+- **Tally shares nothing with the team.** It writes only in its own data directory, and it sends nothing of a
+  session anywhere. Its launcher makes one download of the release's binary from GitHub;
+  [the README](../../../README.md) says what that download shows.
 - **It measures; the model does not estimate.** Every count of time and tokens comes from the harness's own
   records. A report may also show how many work items the board has, taken from `brigade` as released and
   marked as the board's. The session says which work items a turn was for, and nothing else.
