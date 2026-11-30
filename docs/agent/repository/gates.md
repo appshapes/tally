@@ -27,8 +27,11 @@
   - *The tag is pushed and `release.yml` failed.* Nothing is published, and the marketplace is not moved:
     members stay where they were. The tag stays, because a release tag is never changed or deleted. The next
     try is the next version.
-  - *The release is published and the marketplace is not moved.* `make release-pin version=<v>
-    work_item=<n>`: it is the release's last step by itself.
+  - *The release is published and `release-pin` stopped.* The line of `release-pin` comes before the
+    release's own line. When it begins `release-pin: STOPPED`, it says where the marketplace is and what
+    comes next: `make release-pin version=<v> work_item=<n>`, the release's last step by itself, or a
+    `git push` of a marketplace commit that is made and that origin does not have. Any other line of it is
+    a refusal, which changed nothing: mend what it names, and run `make release-pin`.
 - **The marketplace file**, `.claude-plugin/marketplace.json`, names the commit of the last release: a
   member's install takes the plugin's files from that commit (ADR 0007). Never write it by hand: only the
   release's last step writes it, with `scripts/marketplace.sh`. `make checksums-check` holds it to that

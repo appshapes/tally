@@ -31,7 +31,9 @@
 # A release that stopped (point 47, "A release that stopped"): the line that a stop prints begins
 # `release: STOPPED` and says which stop it is and what comes next. A signal is a stop also: from line 2 on, a
 # run that is no dry run has a trap for HUP, INT and TERM, which puts the three files back before the release
-# commit, and asks origin for the tag when the tag is made here.
+# commit, and asks origin for the tag when the tag is made here. When line 6 stopped after it began to write,
+# the line of `scripts/release-pin.sh` begins STOPPED, and says where the marketplace is and what comes next.
+# This script's own line says only what is sure: the release is published.
 #
 # Two numbers a caller or a test may set, in seconds: RELEASE_PUBLISH_WAIT_SECONDS (how long line 5 waits,
 # 1800) and RELEASE_CI_POLL_SECONDS (15), which `scripts/release-ci-check.sh` reads also.
@@ -151,10 +153,20 @@ fi
 # ---- with DRY_RUN=1: line 2 in a copy of the tree, and lines 3 to 6 as text ----------------------------------
 if [ "$dry_run" = 1 ]; then
   work=$(mktemp -d "${TMPDIR:-/tmp}/tally-release-dry-run.XXXXXX") || die "cannot make a directory for the copy of the tree"
-  # The directory is one that mktemp made, and this run removes it at its end.
-  trap 'rm -rf "$work"' EXIT
-  # dash does not run its EXIT trap when a signal ends it: so a signal ends this shell by `exit`.
-  trap 'exit 1' HUP INT TERM
+  # The directory is one that mktemp made, and this run removes it at its end. The form is the launcher's
+  # `tidy`: the function ignores the three signals first, so a signal that comes in the middle cannot end the
+  # shell before the directory is gone; the EXIT trap runs it; and the signal's trap runs it by itself and
+  # then ends the shell, because dash does not run its EXIT trap when a signal ends it, and a shell can run
+  # the signal's trap after its EXIT trap began. A signal to a group does not reach each process at one moment.
+  # The traps below run it. One version of shellcheck reports such a function as never run (SC2329), and
+  # another reports its lines as not reached (SC2317).
+  # shellcheck disable=SC2317,SC2329
+  tidy_dry_run() {
+    trap '' HUP INT TERM
+    rm -rf "$work"
+  }
+  trap 'tidy_dry_run' EXIT
+  trap 'tidy_dry_run; exit 1' HUP INT TERM
   copy=$work/tree
   mkdir "$copy" || die "DRY_RUN=1: cannot make a directory for the copy of the tree"
   # The tree as it is: the tracked files, and the untracked ones that git does not ignore, each only when the
@@ -243,7 +255,10 @@ on_signal() {
     publish)
       die "STOPPED: a signal ended the release in its wait for release.yml, and the tag v$v is pushed. When the release is published, run make release-pin version=$v work_item=$work_item" ;;
     *)
-      die "STOPPED: a signal ended the release in its last line, and the release v$v is published. The line of release-pin before this one says what it left. Run make release-pin version=$v work_item=$work_item" ;;
+      # Only what is sure. A line of release-pin that begins STOPPED, and its last line of a run that came to
+      # its end, say where the marketplace is. A refusal of release-pin, and a run that printed no line, changed
+      # nothing: release-pin has its own trap from its first write to its end.
+      die "STOPPED: a signal ended the release in its last line, and the release v$v is published. When a line of release-pin before this one begins STOPPED, or says that the marketplace is at $v, that line says where the marketplace is and what comes next. Else release-pin changed nothing: run make release-pin version=$v work_item=$work_item" ;;
   esac
 }
 trap 'on_signal' HUP INT TERM
@@ -314,7 +329,10 @@ say "5. the release v$v is published with its five files"
 
 # ---- 6. the marketplace ----------------------------------------------------------------------------------------
 phase=pin
-# The line of release-pin comes first, and says why it stopped and what mends it.
-work_item=$work_item sh "$here/release-pin.sh" "$v" || die "STOPPED: the release v$v is published, and the marketplace is not moved: members stay on the release before. The line of release-pin before this one says why. When that is mended, run make release-pin version=$v work_item=$work_item"
+# The line of release-pin comes first. Each stop of release-pin after it began to write begins STOPPED, and
+# says where the marketplace is and what comes next: release-pin can stop after the marketplace is moved
+# also. Any other line of it is a refusal, which changed nothing. So this script's own line says only what is
+# sure.
+work_item=$work_item sh "$here/release-pin.sh" "$v" || die "STOPPED: the release v$v is published, and release-pin stopped. When its line before this one begins STOPPED, that line says where the marketplace is and what comes next. Else release-pin changed nothing: mend what its line names, and run make release-pin version=$v work_item=$work_item"
 trap - HUP INT TERM
 say "6. the marketplace is at $v: the release is done"

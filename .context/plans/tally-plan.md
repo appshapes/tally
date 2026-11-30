@@ -962,7 +962,12 @@ and 3, and the comments on the work item) and the facts of experiment E5:
       - *The tag is pushed and `release.yml` failed.* Nothing is published and the marketplace is not
         moved: members stay where they were. The tag stays, because the ruleset lets a release tag be
         neither changed nor deleted. The next try is the next version.
-      - *The release is published and the marketplace is not moved.* `make release-pin`.
+      - *The release is published and `release-pin` stopped* (made exact in Step 5c.2, 2026-11-29; the
+        text before said "and the marketplace is not moved", and `release-pin` can stop after the
+        marketplace's commit came to origin). A line of `release-pin` that begins `STOPPED` says where
+        the marketplace is and what comes next: `make release-pin`, or a `git push` of a marketplace
+        commit that is made and that origin does not have. Any other line of it is a refusal, which
+        changed nothing. The release's own line says only what is sure: the release is published.
       - *A signal ended it* (Step 5c.1, 2026-11-29). From line 2 on, the stop's line says where the
         release stood. Before the release commit, the three files are put back. At the push of the
         tag, the script asks origin: with no tag there, the tag is taken away here; with the tag

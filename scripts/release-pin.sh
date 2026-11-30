@@ -13,7 +13,11 @@
 # or one that comes after it. And it refuses a version that is lower than the version of the marketplace's
 # commit, and an origin that is not the repository that the marketplace file names.
 #
-# A signal that ends it puts the marketplace file back as the commit has it, and says so.
+# A stop after it began to write, a signal too, prints one line that says only what the script knows. Before
+# the marketplace's commit: the file is back as the commit has it, or it could not be put back and is as this
+# script wrote it. With a clean tree at the commit that the script started from: nothing is changed. After the
+# marketplace's commit: origin has it, and members get the release; or origin does not have it, and the commit
+# is to push; or origin does not answer, and the line says that this is not known.
 #
 # The pin is written by a commit that comes after the release, because a commit cannot name itself. Until
 # that commit is on `master`, members stay on the release before.
@@ -96,39 +100,48 @@ if [ -f "$market" ] && [ "$(cat "$market")" = "$want" ]; then
   say "the marketplace is at $v already (the commit $commit): nothing is changed"
   exit 0
 fi
-# back puts the marketplace file back to what the commit holds, in the index and in the tree. A file that the
-# commit does not have is taken away.
+# back puts the marketplace file back to what the commit holds, in the index and in the tree. Only a file that
+# the commit does not have is taken away: a file of the commit that git cannot put back stays as this script
+# wrote it, and `back` then fails.
 back() {
-  git rm --quiet --cached --force --ignore-unmatch "$market" >/dev/null 2>&1 || true
-  git checkout HEAD -- "$market" 2>/dev/null || rm -f "$market"
+  if git cat-file -e "HEAD:$market" 2>/dev/null; then
+    git checkout HEAD -- "$market" 2>/dev/null
+  else
+    git rm --quiet --cached --force --ignore-unmatch "$market" >/dev/null 2>&1 && rm -f "$market"
+  fi
 }
 
-# stopped <what stopped it>: the file is written, and its commit is made or it is not. A tree that is not
-# clean has no commit of it.
+# stopped <what stopped it>: the script stopped after it began to write. It says only what it knows.
+#   - The commit has the file as this script wrote it: the marketplace's commit is made, and origin says
+#     whether it has it. The look is at the file of the commit, and not at the tree or at the commit's name:
+#     the pull of `make push` can bring a commit of origin, and a tree can hold another file.
+#   - Else no commit of the file is made. A clean tree at the commit that the script started from: nothing is
+#     changed. Any other state: the file goes back.
+# It ignores the three signals first. A signal to a group does not reach each process at one moment: it can
+# end `make` before it comes to this shell, which is then here already. And in bash 3.2, the `sh` of macOS, a
+# `$(...)` of this function that is alive when the signal comes runs the trap also (measured in Step 5c.2:
+# 137 of 400 runs of a loop). With the signals ignored, one process prints one line.
 stopped() {
-  if [ -n "$(git status --porcelain --untracked-files=normal)" ]; then
-    back
-    die "STOPPED: $1, and the marketplace is not moved: members stay on the release before. $market is as the commit has it. Mend what failed, and run make release-pin version=$v work_item=$work_item"
+  trap '' HUP INT TERM
+  if [ "$(git show "HEAD:$market" 2>/dev/null)" = "$want" ]; then
+    # Origin says whether it has the commit: a push can come to its end after a signal, or after an error.
+    git fetch --quiet origin master 2>/dev/null || die "STOPPED: $1. The commit that moves the marketplace to $v is made, and origin does not answer: it is not known whether origin has the commit. Look with git status, and push the commit with git push when origin does not have it"
+    if git merge-base --is-ancestor HEAD origin/master 2>/dev/null; then
+      die "STOPPED: $1, after the commit that moves the marketplace to $v came to origin: the marketplace is at $v, and members get the release"
+    fi
+    die "STOPPED: $1. The commit that moves the marketplace to $v is made, and origin's master does not have it: members stay on the release before. Look with git status, and push it with git push"
   fi
-  # The commit is made. Origin says whether it has it: a push can come to its end after a signal, or
-  # after an error.
-  if git fetch --quiet origin master 2>/dev/null && [ "$(git rev-parse HEAD)" = "$(git rev-parse --quiet --verify origin/master 2>/dev/null)" ]; then
-    die "STOPPED: $1, after the commit that moves the marketplace to $v came to origin: the marketplace is at $v, and members get the release"
+  if [ "$(git rev-parse HEAD)" = "$theirs" ] && [ -z "$(git status --porcelain --untracked-files=normal)" ]; then
+    die "STOPPED: $1. Nothing is changed, and the marketplace is not moved: members stay on the release before. Mend what failed, and run make release-pin version=$v work_item=$work_item"
   fi
-  die "STOPPED: $1. The commit that moves the marketplace to $v is made, and origin's master does not have it, or origin does not answer: members stay on the release before. Look with git status, and push it with git push"
+  back || die "STOPPED: $1, and the marketplace is not moved: members stay on the release before. $market could not be put back, and is as this script wrote it: look at git status, put the file back, and run make release-pin version=$v work_item=$work_item"
+  die "STOPPED: $1, and the marketplace is not moved: members stay on the release before. $market is as the commit has it. Mend what failed, and run make release-pin version=$v work_item=$work_item"
 }
 
-# A signal from here on: the shell ignores a second one, and says what the first one left.
-on_signal() {
-  trap '' HUP INT TERM
-  if [ "$(git rev-parse HEAD)" = "$theirs" ] && [ -z "$(git status --porcelain --untracked-files=normal)" ]; then
-    die "STOPPED: a signal ended release-pin before it changed a file: the marketplace is not moved. Run make release-pin version=$v work_item=$work_item"
-  fi
-  stopped "a signal ended release-pin"
-}
-trap 'on_signal' HUP INT TERM
+# A signal from here on: `stopped` ignores a second one, and says what the first one left. The trap stays to
+# the script's end: a signal after the push then gets the line that says that members get the release.
+trap 'stopped "a signal ended release-pin"' HUP INT TERM
 mkdir -p "$(dirname "$market")" || die "cannot make the directory of $market"
 printf '%s\n' "$want" > "$market" || stopped "$market could not be written"
 make push message="$work_item: Point the marketplace at $v" || stopped "make push failed"
-trap - HUP INT TERM
 say "the marketplace is at $v (the commit $commit): from now on members get the release"
