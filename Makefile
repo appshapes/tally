@@ -14,6 +14,12 @@
 override go_build_env := GOENV=off GOWORK=off GOTOOLCHAIN=go$(shell sed -n 's/^go //p' go.mod) CGO_ENABLED=0 GOFLAGS= GOEXPERIMENT= GOFIPS140=off GODEBUG= GOAMD64=v1 GOARM64=v8.0
 override go_build_flags := -trimpath -buildvcs=false
 
+# The limit `go test` gives each package's tests in `make check`. A test that hangs is ended by `go test`, which
+# names it and prints its goroutines. Go's own limit of ten minutes is too near on a developer's machine that
+# several sessions load at once: on 2026-12-24 the tests of cmd/tally, 152 seconds in CI, ran past it twice with
+# no test failing (work item 595). CI passes a shorter one, under its job's limit (`.github/workflows/ci.yml`).
+go_test_timeout := 20m
+
 # The four files of a release, in the order of their names.
 override release_targets := darwin/amd64 darwin/arm64 linux/amd64 linux/arm64
 
@@ -46,7 +52,7 @@ check: ## The gate: the rule files, the plan and the decisions are in place, eve
 	@for f in $(shell_scripts); do sh -n "$$f" && shellcheck -x -s sh "$$f" || exit 1; done
 	@sh scripts/checksums-check.sh
 	go vet ./...
-	go test -race ./...
+	go test -race -timeout $(go_test_timeout) ./...
 	@echo "check: ok"
 
 # ========== Build ==========

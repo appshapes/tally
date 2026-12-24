@@ -107,10 +107,10 @@ func newLauncher(t *testing.T, version string) *launcher {
 	l.write(filepath.Join(l.bin, "VERSION"), version+"\n", 0o644)
 	l.checksums("tally_" + version + "_darwin_arm64")
 	// The tools the script runs, and no other: the PATH is this one directory.
-	for _, tool := range []string{"awk", "cat", "chmod", "find", "mkdir", "mktemp", "mv", "readlink", "rm", "rmdir", "sleep"} {
+	for _, tool := range launcherTools {
 		l.tool(tool)
 	}
-	if _, err := exec.LookPath("shasum"); err == nil {
+	if _, err := realTool("shasum"); err == nil {
 		l.tool("shasum")
 	} else {
 		l.tool("sha256sum")
@@ -136,10 +136,50 @@ func (l *launcher) write(path, body string, mode os.FileMode) {
 	}
 }
 
+// launcherTools are the tools the launcher runs, besides `curl`, `uname`
+// and the one of `shasum` and `sha256sum` that the machine has.
+var launcherTools = []string{"awk", "cat", "chmod", "find", "mkdir", "mktemp", "mv", "readlink", "rm", "rmdir", "sleep"}
+
+// systemFolders are the folders a system keeps its own tools in: what
+// `getconf PATH` prints on macOS, in that order. Debian and Ubuntu name
+// the first two.
+var systemFolders = []string{"/usr/bin", "/bin", "/usr/sbin", "/sbin"}
+
+// systemTool gives the path of a tool in the first of systemFolders that
+// holds it, and nothing where none of them does.
+func systemTool(name string) string {
+	for _, dir := range systemFolders {
+		path := filepath.Join(dir, name)
+		if fi, err := os.Stat(path); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm()&0o111 != 0 {
+			return path
+		}
+	}
+	return ""
+}
+
+// realTool gives the path of a real tool of this machine: the system's
+// own, and the first on the PATH of whoever runs the tests only where the
+// system's folders hold none.
+//
+// That PATH is not asked first, because a stand-in can be first on it, and
+// a stand-in finds the tool behind it by reading the PATH. The launcher's
+// PATH is one directory, so there is nothing behind it there. Claude Code
+// puts such a check before `rm` for the commands of a session. A test that
+// took it for the real rm and called it from rmThatSignals saw the check
+// find that stand-in as the next rm, which called the check again: it
+// stopped after 200 calls, with the signal sent 200 times and nothing
+// removed (work item 595).
+func realTool(name string) (string, error) {
+	if path := systemTool(name); path != "" {
+		return path, nil
+	}
+	return exec.LookPath(name)
+}
+
 // tool puts a real tool of this machine on the launcher's PATH.
 func (l *launcher) tool(name string) {
 	l.t.Helper()
-	path, err := exec.LookPath(name)
+	path, err := realTool(name)
 	if err != nil {
 		l.t.Fatalf("this machine has no %s", name)
 	}
@@ -407,7 +447,7 @@ func (l *launcher) untilEnded(what string) {
 // curl that is held calls `sleep` also, so the line names the caller.
 func (l *launcher) sleepThatWritesItsCaller() {
 	l.t.Helper()
-	real, err := exec.LookPath("sleep")
+	real, err := realTool("sleep")
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -1183,7 +1223,7 @@ func (l *launcher) newFiles(version string) []string {
 // sends nothing for it.
 func (l *launcher) rmThatSignals(name string) {
 	l.t.Helper()
-	real, err := exec.LookPath("rm")
+	real, err := realTool("rm")
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -1209,7 +1249,7 @@ exec "`+real+`" "$@"
 // knows it.
 func (l *launcher) rmdirThatSignals(name string) {
 	l.t.Helper()
-	real, err := exec.LookPath("rmdir")
+	real, err := realTool("rmdir")
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -1325,6 +1365,69 @@ func TestSignalInTheMiddleOfTidy(t *testing.T) {
 	}
 }
 
+// The tools on the launcher's PATH are the system's own, whatever is first
+// on the PATH of whoever runs the tests (work item 595). Here that PATH
+// begins with a directory that has a stand-in under the name of every tool
+// that the system's folders hold, and each of them writes its name down and
+// fails. A command whose download fails then tidies behind the test's own
+// stand-in for `rm`, as in TestSignalInTheMiddleOfTidy: no link on the
+// launcher's PATH leads into that directory, no stand-in of it ran, and
+// `rm` is called one time.
+//
+// A sum that the system's folders do not hold gets no stand-in: realTool
+// asks the PATH for it, as it must on a machine that keeps it elsewhere,
+// and would find the stand-in.
+func TestLauncherToolsAreTheSystemsOwn(t *testing.T) {
+	sums := []string{"shasum", "sha256sum"}
+	if systemTool(sums[0]) == "" && systemTool(sums[1]) == "" {
+		t.Skipf("the system's folders %v hold neither of %v", systemFolders, sums)
+	}
+	first := t.TempDir()
+	ran := filepath.Join(t.TempDir(), "ran")
+	for _, name := range append(append([]string{}, launcherTools...), sums...) {
+		if systemTool(name) == "" {
+			if name == sums[0] || name == sums[1] {
+				continue
+			}
+			t.Skipf("the system's folders %v hold no %s", systemFolders, name)
+		}
+		body := "#!/bin/sh\necho " + name + " >> \"" + ran + "\"\nexit 99\n"
+		if err := os.WriteFile(filepath.Join(first, name), []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", first+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if path, err := exec.LookPath("rm"); err != nil || filepath.Dir(path) != first {
+		t.Fatalf("the stand-in is not the first rm of the PATH: %q, %v", path, err)
+	}
+
+	l := newLauncher(t, "1.2.3")
+	l.rmThatSignals("TERM")
+	entries, err := os.ReadDir(l.tools)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		path := filepath.Join(l.tools, entry.Name())
+		if target, err := os.Readlink(path); err == nil && filepath.Dir(target) == first {
+			t.Errorf("%s on the launcher's PATH leads to %s", entry.Name(), target)
+		}
+		if body, err := os.ReadFile(path); err != nil || strings.Contains(string(body), first) {
+			t.Errorf("%s on the launcher's PATH names the PATH's first directory, or cannot be read (%v)", entry.Name(), err)
+		}
+	}
+	l.failedCommandThatTidies("/bin/sh")
+	if calls, _ := os.ReadFile(filepath.Join(l.home, "rm-calls")); string(calls) != "the new file\n" {
+		t.Errorf("the stand-in for rm sent the signal %q, and one time is right", calls)
+	}
+	if len(l.newFiles("1.2.3")) != 0 || exists(l.lock("1.2.3")) || len(l.curlCalls()) != 1 {
+		t.Errorf("after the command: the new files %v, the lock %v, the calls to curl %q", l.newFiles("1.2.3"), exists(l.lock("1.2.3")), l.curlCalls())
+	}
+	if names, err := os.ReadFile(ran); err == nil {
+		t.Errorf("stand-ins of the PATH that ran the tests were called: %q", names)
+	}
+}
+
 // The binary that a command runs after a download gets HUP, INT and TERM:
 // each ends it. `tidy` makes the shell ignore the three, and a program
 // keeps what its shell ignores: so the launcher puts them back before it
@@ -1399,7 +1502,7 @@ func TestWaitingCommandFetchesWhenTheLockGoes(t *testing.T) {
 // the launcher's first look, and before its look under the lock.
 func (l *launcher) mkdirThatBringsTheBinary(then string) {
 	l.t.Helper()
-	real, err := exec.LookPath("mkdir")
+	real, err := realTool("mkdir")
 	if err != nil {
 		l.t.Fatal(err)
 	}

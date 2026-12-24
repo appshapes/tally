@@ -6,6 +6,16 @@
   `go vet ./...` and `go test -race ./...`.
   Whatever a later step adds to build, test or lint goes into `make check`, so one target is always the whole
   gate.
+- **The gate passes wherever it runs**, inside a coding session too (work item 595). A test that gives a
+  program a PATH of its own, with nothing of the caller's PATH behind it, takes each tool it puts there or
+  stands in for from the system's folders (`realTool` in `cmd/tally/launcher_test.go`), and from the PATH of
+  whoever runs the tests only where those folders hold none: a session's PATH can have a stand-in of its own
+  first, as Claude Code's has before `rm`, and a stand-in cannot find the tool behind it on a PATH of one
+  directory. A test that keeps the caller's whole PATH behind its stand-ins, as the release's tests do, may
+  take the tool from it. `go test` gives each package 20 minutes (`go_test_timeout` in the Makefile), because a
+  machine that several sessions load at once took more than Go's ten for what CI does in three. A test that
+  hangs is ended by `go test`, which names it, never by a job's limit: CI passes `go_test_timeout=8m`, and its
+  job's limit stays above that, with the sum in a comment beside it.
 - **CI** is `.github/workflows/ci.yml`: one job, `check`, which runs `make check`. A ruleset on `master` requires
   that job once it has been green; the owner or the owner's reviewing session sets it. A job that is added or
   renamed changes the ruleset in the same piece of work.

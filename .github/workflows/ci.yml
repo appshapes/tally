@@ -14,7 +14,13 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # A test that hangs is ended by `go test`, which names it, and never by this limit, which names nothing. So
+    # the limit stays above the sum: `go test` starts 12 seconds into the job and the tests of cmd/tally 19
+    # seconds after that (run 46466772693, where the whole job took 3 minutes); they get the 8 minutes of
+    # `go_test_timeout` below; `go test` waits one more minute before it asks a test binary that does not stop
+    # for its goroutines, and a tenth of the limit more, 48 seconds, before it ends it. That is 10 minutes and
+    # 19 seconds. Change either number, and do the sum again.
+    timeout-minutes: 12
     steps:
       # The whole history and the tags: `make check` holds the plugin's checksums to the tag of their release
       # (scripts/checksums-check.sh), and a clone with no tags fails that after a release.
@@ -30,4 +36,4 @@ jobs:
         run: |
           command -v shellcheck >/dev/null 2>&1 || { sudo apt-get update -q && sudo apt-get install -y -q shellcheck; }
           shellcheck --version
-      - run: make check
+      - run: make check go_test_timeout=8m
