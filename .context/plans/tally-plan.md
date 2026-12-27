@@ -311,6 +311,11 @@ section, this one holds.
    far to the old set and starts the turn's count again. Then it changes `on`. So a
    session that goes from 346 to 349 in the third minute of a turn gives three minutes to 346. (Until the
    review of step 3 "so far" was up to now; point 20 below makes it up to `last_record_at`.)
+   **The side of the one model call that asks for `on` or `off` is not fixed.** It goes to the old set when the
+   transcript has the call's first record at that read, and to the new set when it does not have it yet. No
+   call is lost and none is counted twice. The turn's seconds are cut at `last_record_at` (point 20), so a
+   part of the call's seconds can be on the other side than its tokens. The owner ruled on 2026-12-27 to keep
+   it so (work item 664; row T-81 of the execution log has what was seen).
 4. **`tally on` and `brigade`.** The child gets `HOME`, `PATH`, `CLAUDE_PID` and `CLAUDE_CONFIG_DIR`, and ten
    seconds. `ok`: the id is kept. `not_found`: exit 2, and no number of that command is added. Any other
    outcome (no team, no board, a timeout, an answer that is no JSON): the number is taken with an empty id and
@@ -415,7 +420,8 @@ from a sentence above, this one holds.
     after now, and never before `started_at`. The seconds before the cut, less `waited_ms`, go to the old set.
     Then `started_at` is the cut and `waited_ms` is 0. So a `tally` command that waits at its own permission
     dialog gives that wait to neither set: the wait is after the cut, and the command's result takes it out
-    when it is read. The few seconds of the model call that asked for the command go to the new set.
+    when it is read. The few seconds of the model call that asked for the command go to the old set up to
+    the cut, and to the new set after it. How many go to each is not fixed (point 3).
 21. **A `Stop` that another plugin's hook turns back.** The model then goes on with no prompt, and the `Stop`
     that ends it finds no turn. So: when a `Stop` closes a turn at now, the session keeps that time as
     `stopped_at`. A prompt, a session's start with the `source` `startup` or `resume`, and a session's end
