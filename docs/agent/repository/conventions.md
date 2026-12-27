@@ -7,12 +7,40 @@
 - **Commit messages** are `<work item>: <Imperative summary>`, the number being the work item's on the team's
   Brigade Board. Commit and push with `make push message="<work item>: …"`, which refuses another form. It
   stages every change in the checkout: read `git status` first.
-- **Work items.** Tally's work is on the Brigade Board of the team `appshapes`, with the tag `tally`. Read and
-  change a work item with `brigade work-item`. Start one with the Brigade package's `work-item-start` skill.
-  To finish one, first remove its scratch, as the bullet on scratch below says, and keep from it what the
-  comment has to show. Then write one comment that says where the work landed, how each done criterion was
-  checked and what is still open, and move it to Done. Closing a work item is the owner's. Never put a
+- **Work items.** Tally's work is on the Brigade Board of the team `appshapes`, with the tag `tally` and in
+  the project Tally (the next bullet): `brigade work-item add --tag tally --project Tally`, the title on
+  stdin, adds one in Wanting. Read and change a work item with `brigade work-item`. Start one with the
+  Brigade package's `work-item-start` skill. To finish one, first remove its scratch, as the bullet on
+  scratch below says, and keep from it what the comment has to show. Then write one comment that says where
+  the work landed, how each done criterion was checked and what is still open, and that says in words what
+  ships: that the release `<version>` carries the work, that the next release does, or that nothing ships.
+  Then move it to Done. Done is not closed: a release closes it (the bullet on that below). Never put a
   secret, a credential or a customer's name on a work item.
+- **The project Tally** on the board (work item 659) says what Tally must do: `brigade project show Tally`
+  prints its requirements (`R1` and on), what is out of scope, and its roadmap. A new work item goes under
+  the roadmap item it belongs to, where one fits (`brigade roadmap put <number> <roadmap item>`), and says
+  which requirement it serves, where it serves one (`brigade work-item serves <number> Tally <label>`).
+  **What holds is the owner's to say** (ADR 0009): a session marks and confirms no requirement of its own
+  accord, not even as `still-so`. Every question that a `brigade` command prints about a requirement goes to
+  the owner as it stands, whatever its form: a line that begins `to say:` or `in doubt:`, or what was said
+  ahead of a release and is confirmed by nobody. So does the question whether a roadmap item has ended, when
+  it comes outside a release. The questions of one step go in one message, and neither the work nor a
+  release waits for the answers: the board keeps what nobody has answered. When the owner has answered, a
+  session writes that answer down as the owner's, with the command that the board's question names. A change
+  to what Tally does that a requirement's words no longer fit is said before the build starts, and the
+  requirement changes only at the owner's word.
+- **A release is written on the board, and closes the finished work** (the owner's ruling of 2026-12-27 on
+  work item 659, ADR 0009). A work item stays open in Done until a release of Tally. Whoever cut the release
+  then writes it on the board. The Done work whose landing comment says that this release or the next one
+  carries it, and whose commits are in the release's tag, leaves the lists with it, the release's own work
+  item among it. The Done work whose landing comment says that nothing ships is closed. Work ships when it
+  changes what a member's install gets: a file under `plugin/`, or the program and its build. A work item
+  that also carries another repository's tag, while part of its work waits on that repository's release,
+  stays. A roadmap item of the project with nothing left on the lists is closed last, once every work item
+  under it is closed or went out with a release. That rests on every part of a goal having a work item under
+  its roadmap item: a session that sees a part with none says so to the owner, and leaves the roadmap item
+  open until the owner has answered. The commands and their order are in [gates.md](gates.md), "A release
+  is written on the board". Outside a release, closing is the owner's word.
 - **The plan** is `.context/plans/tally-plan.md`. Work it one step at a time, in its order. A step is finished
   when each of its done criteria was shown on the running thing, with the output in the work item's comment: a
   green build proves nothing by itself. `.context/plans/tally-execution-log.md` gets one row for each finished

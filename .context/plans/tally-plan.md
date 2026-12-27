@@ -25,7 +25,8 @@ them is [ADR 0001](../../docs/decisions/0001-keep-time-and-tokens-per-work-item-
    is a comment on the work item. (On 2026-11-30 he answered in Slack, and the reviewing session wrote
    his words into the comments: section 8, points 9 to 11.) Two things he handed to Frank's side later that day (section 8, point
    8): the one question on a bullet of `invariants.md`, which the reviewing session decided that same day,
-   and the reading of the repository before it is public.
+   and the reading of the repository before it is public. Since 2026-12-27 a release closes the finished
+   work (section 8, point 12; ADR 0009): outside a release, closing a work item stays the owner's.
 4. Build only what the step names. No option, flag, file or command that this plan does not name.
 5. The reviewing session's own checks are in `scripts/review/`, with a page that says what each does. A
    review tries what a step's list does not name, on the built command.
@@ -953,7 +954,9 @@ and 3, and the comments on the work item) and the facts of experiment E5:
          stopped before it. It refuses, with one line, unless the tree is clean, the branch is `master`
          and origin's, the tag `v<v>` is on origin with its commit in `master`, and the release `v<v>`
          is published with its five files.
-      With `DRY_RUN=1` it does line 2 in a copy of the tree and prints lines 3 to 6.
+      After line 6 it prints the board's step, and runs none of it (Step 14, ADR 0009). The step is no
+      line of the release. `make release-pin` by itself prints it also.
+      With `DRY_RUN=1` it does line 2 in a copy of the tree and prints lines 3 to 6 and the board's step.
     - **A release that stopped** (written on 2026-11-28, before the build of Step 5b; the text before
       had no way on from a stop). The line that a stop prints says which of these it is.
       - *The run on the release commit is red, and no tag is made.* For a test that fails now and
@@ -2727,6 +2730,57 @@ only when a hook runs". A member's command runs Tally also, so the release's sec
 nothing of Tally runs by itself. The reviewing session found one more after the report: in that
 section the line "Nothing is released yet. The first release holds:".
 
+### Step 14. The repository knows the board's project (work item 659)
+
+The owner's word of 2026-12-27 (section 8, point 12). The owner's advisor session `advisor-tally-rjae` builds
+it, at that word, with an agent's review before the push: on that day the roster has no session that builds
+Tally and none that reviews it. Nothing of this step ships: no file under `plugin/` changes, and none of the
+program.
+
+**Do**
+
+1. `docs/agent/repository/conventions.md`. The bullet on work items says that a work item is in the project
+   Tally, and that its landing comment says what ships. It no longer says "Closing a work item is the
+   owner's". Two bullets are new: "The project Tally", with what holds being the owner's to say, and "A
+   release is written on the board, and closes the finished work".
+2. `docs/agent/repository/gates.md`. One bullet is new, "A release is written on the board": the commands in
+   their order, and what each is refused over, after Telder's page of 2026-12-27
+   (`docs/developer/release/cut-a-release.md` at commit 9abf07e of `appshapes/telder`), which Telder's first
+   release on the board had corrected. The bullets "A release" and "A release that stopped" get one
+   sentence and two.
+3. The release's scripts print the board's step, and run none of it.
+   - `scripts/release-lib.sh`: `board_step <prefix> <version> <work item>` prints the step, eight lines,
+     through the `say` of the script that calls it.
+   - `scripts/release.sh` prints it after its line 6, "6. the marketplace is at <version>: the release is
+     done". The step is no line of the release: line 6 stays the release's last line. A dry run prints the
+     step before its own last line.
+   - `scripts/release-pin.sh` prints it at each of its two good ends: the marketplace is moved, or it is at
+     the release already. It leaves the step out when `RELEASE_PIN_IN_RELEASE=1`, which `scripts/release.sh`
+     sets for its line 6: so a release prints the step one time.
+   - A stop prints no step, also one that comes after the marketplace is moved. `gates.md` says there to
+     run `make release-pin` once more, which then changes nothing and prints it.
+   - No script calls `brigade`.
+4. `cmd/tally/release_test.go`. Every scratch repository gets a stand-in for `brigade`, which fails and
+   writes its call where the end of the test reads it. `boardStep` is the step as the tests expect it.
+   `TestReleasePrintsTheBoardsStepAndRunsNoneOfIt` and `TestReleaseWithNoBrigadeOnThePath` are new. Each
+   assertion that holds a script's whole output, or its end, takes the step.
+5. ADR 0009, with its line in the index.
+6. Point 47 of section 4, "The release's steps", says that the step is printed after line 6.
+
+**Done when**
+
+- A release in a scratch repository, `make release-pin` by itself and a dry run each print the step one
+  time, and the stand-in for `brigade` got no call.
+- A release, `scripts/release-pin.sh` by itself and a dry run come to their end, with the step, when no
+  `brigade` is on the PATH.
+- Each command that the scripts print, or that `gates.md` names, is one that the usage line of its `brigade`
+  command has (Brigade 0.67.0).
+- `make check` passes, and CI is green on the commit.
+- An agent reviewed the change before the push.
+
+**Stop and ask if** a change would run a command against the team's board, would change a file under
+`plugin/` or the program, or would change a rule of `invariants.md`.
+
 ## 6. What to carry over from Brigade's removed build
 
 The build is in `appshapes/brigade` at commit 57b659c8. Read a file with `git show 57b659c8:<path>` in a
@@ -2796,10 +2850,14 @@ have no word.
     as sentences. Section 4, point 43; Step 13 of section 5. The owner amended one sentence of
     `invariants.md` for it (section 8, point 6). Built and reviewed on 2026-11-28, with the steps 11b, 12
     and 12b before it: work item 540 is done.
+14. **The repository knows the board's project** (work item 659; Step 14 of section 5; ADR 0009). The
+    owner's word of 2026-12-27 (section 8, point 12): Tally has a project on the board, with its
+    requirements, the owner's answers on what holds and a roadmap, and the repository's rule files and its
+    release step come to know it. A release closes the finished work. Built on 2026-12-27.
 
 ## 8. The owner's to decide
 
-**Ruled on 2026-11-28, and points 9 to 11 on 2026-11-30.** Each of the points 0 to 7 was put to the
+**Ruled on 2026-11-28, points 9 to 11 on 2026-11-30, and point 12 on 2026-12-27.** Each of the points 0 to 7 was put to the
 owner by itself, in the conversation of his session `reviewer-session-usage-rjae`; the points 8 to 11
 say where their answers were given. The question and the option he
 chose, in the words put to him, are in a comment on the work item named.
@@ -2923,5 +2981,29 @@ a later step of Tally (step 8); and this session goes on as the reviewing sessio
 
     So nothing is taken out of the repository before it is public.
 
+12. **Tally's project on the board, and who closes finished work.** The board keeps projects (Brigade's
+    ADR 0070, of 2026-12-24): a page of what a product must do, a mark on each requirement that says
+    whether it holds, the releases and the roadmap. **Ruled on 2026-12-27**, in the question dialog of the owner's advisor session
+    `advisor-tally-rjae`, after the draft of the page was shown on a private page. Each question, the option
+    chosen and the ones turned down are a decision on the board, in the words put to the owner.
+    - The page goes on as drafted: the opening text, what is out of scope and 40 requirements, with the
+      five that were not wholly true that day (R30 to R33, on install and release, and R37, on Linux). The
+      word: "Yes, as drafted (Recommended)" (decision 160d2f03 on the project Tally).
+    - The answers on what holds are the owner's as that session proposed them: 35 hold, of the plugin as it
+      was on `master` that day; R31, R32, R33 and R37 hold in part; R30 does not hold. The word: "All as
+      proposed (Recommended)" (decision 831cd460).
+    - Two goals lie ahead, each with a roadmap item: the first release (657) and a session that is seen to
+      be counted on Linux (658). The word: "First release is out (Recommended)" and "Seen to count on Linux
+      (Recommended)" (decision a3d8a044). Not chosen: that Tally's own team counts its work with it. Two
+      roadmap items were made after the fact, for the finished work: 655, with work item 538, and 656, with
+      the work items 540 and 541.
+    - Tally takes the two rules on closing that the owner gave Telder that day, written as an ADR, and the
+      advisor session builds the repository's side. The word: "Telder's rules; I build it (Recommended)",
+      where the "I" is that session (decision fbc4ebf7 on work item 659). It is Step 14, with ADR 0009. The
+      sentence that gives way, "Closing a work item is the owner's", is of the conventions rule file and
+      no rule of `invariants.md`.
+
 No point of this section waits for the owner, and none waits for the reviewing session. **What is still
-the owner's own action**: to make the repository public, and to call the first release.
+the owner's own action**: to make the repository public, and to call the first release. Since 2026-12-27
+both are on the board as work item 660, under roadmap item 657. Work item 661, the check on Linux under
+roadmap item 658, waits for the owner to say which machine it runs on.

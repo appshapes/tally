@@ -288,6 +288,15 @@ fi
 exec "$REAL_TAR" "$@"
 `
 
+// standInBrigade is no board. A release prints the board's step and runs
+// none of it (ADR 0009): a call of `brigade` is written to the file that
+// the end of each test reads, and fails. So every test of a scratch
+// repository holds that no script of a release calls the board.
+const standInBrigade = `#!/bin/sh
+printf 'brigade %s\n' "$*" >> "$GH_ANSWERS/unknown"
+exit 1
+`
+
 // originAddress is the address of the scratch repository's origin as its
 // configuration has it: the repository that the marketplace file names. git
 // goes to the bare repository beside it in its place (`insteadOf`). And the
@@ -331,6 +340,7 @@ func newScratch(t *testing.T) *scratch {
 	s.write(filepath.Join(s.tools, "make"), standInMake, 0o755)
 	s.write(filepath.Join(s.tools, "git"), standInGit, 0o755)
 	s.write(filepath.Join(s.tools, "tar"), standInTar, 0o755)
+	s.write(filepath.Join(s.tools, "brigade"), standInBrigade, 0o755)
 	s.write(filepath.Join(s.tools, "sleep"), "#!/bin/sh\nexit 0\n", 0o755)
 	s.write(filepath.Join(s.gh, "ci"), greenRun, 0o600)
 	s.git("init", "-q", "-b", "master")
@@ -842,13 +852,14 @@ func TestReleaseRefusals(t *testing.T) {
 	if got.code != 0 || ownLines(got.stderr) != "" ||
 		!strings.HasPrefix(got.stdout, "release-ci: ci.yml on "+head+": run 104 is in_progress; waiting for it to end (https://example.invalid/run/104)\n"+
 			"release-ci: ci.yml on "+head+": success (run 101, https://example.invalid/run/101)\n") ||
-		!strings.HasSuffix(got.stdout, "release: 6. the marketplace is at 0.0.1: the release is done\n") {
+		!strings.HasSuffix(got.stdout, "release: 6. the marketplace is at 0.0.1: the release is done\n"+boardStep("release", "0.0.1")) {
 		t.Fatalf("a run that passes every refusal: %+v", got)
 	}
 }
 
 // With DRY_RUN=1 the script builds in a copy of the tree, prints the
-// checksums and lines 3 to 6, reads nothing of GitHub, and changes nothing:
+// checksums, lines 3 to 6 and the board's step, reads nothing of GitHub, and
+// changes nothing:
 // the tree is as it was, and no tag is made.
 func TestReleaseDryRun(t *testing.T) {
 	s := newScratch(t)
@@ -878,6 +889,7 @@ func TestReleaseDryRun(t *testing.T) {
 		"release: DRY_RUN=1: 5. a wait until release.yml has published the release v0.0.1 with its five files\n" +
 		"release: DRY_RUN=1: 6. make push message=\"542: Point the marketplace at 0.0.1\", with this file as .claude-plugin/marketplace.json, where the sha is that commit's:\n" +
 		marketplaceFile("<the commit of the release>") +
+		boardStep("release: DRY_RUN=1", "0.0.1") +
 		"release: DRY_RUN=1: nothing is changed in the tree, and no tag is made\n"; got.stdout != wantOut {
 		t.Fatalf("the dry run printed:\n%s\nwant:\n%s", got.stdout, wantOut)
 	}
@@ -954,11 +966,123 @@ func TestReleaseSteps(t *testing.T) {
 	if kind := s.git("cat-file", "-t", "v0.0.1"); kind != "tag" || s.git("tag", "-l", "--format=%(contents:subject)", "v0.0.1") != "v0.0.1" {
 		t.Fatalf("line 4: the tag is a %s with the message %q", kind, s.git("tag", "-l", "--format=%(contents:subject)", "v0.0.1"))
 	}
-	if !strings.HasSuffix(got.stdout, "release: 6. the marketplace is at 0.0.1: the release is done\n") || !strings.Contains(got.stdout, "release: 5. the release v0.0.1 is published with its five files\n") || !strings.Contains(got.stdout, "release: 3. ci.yml is green on the release commit "+commit+"\n") {
+	if !strings.HasSuffix(got.stdout, "release: 6. the marketplace is at 0.0.1: the release is done\n"+boardStep("release", "0.0.1")) || !strings.Contains(got.stdout, "release: 5. the release v0.0.1 is published with its five files\n") || !strings.Contains(got.stdout, "release: 3. ci.yml is green on the release commit "+commit+"\n") {
 		t.Fatalf("the release printed:\n%s", got.stdout)
 	}
 	if calls := string(must(os.ReadFile(filepath.Join(s.gh, "calls")))); !strings.Contains(calls, "--commit "+start+" ") || !strings.Contains(calls, "--commit "+commit+" ") || !strings.Contains(calls, "releases/tags/v0.0.1") {
 		t.Fatalf("the calls to gh:\n%s", calls)
+	}
+}
+
+// boardStep is the board's step as a release prints it (ADR 0009). `first` is
+// what stands before the first line's words: the name of the script whose
+// lines they are, and `DRY_RUN=1` behind it in a dry run. Each line after
+// the first has the script's name alone. The release's work item is 542 in
+// these tests.
+func boardStep(first, version string) string {
+	script, _, _ := strings.Cut(first, ":")
+	var b strings.Builder
+	b.WriteString(first + `: after the release, by hand, once work item 542 is in Done: write the release on the board, one command at a time (docs/agent/repository/gates.md, "A release is written on the board"):` + "\n")
+	for _, line := range []string{
+		"     brigade release add Tally " + version + "   (unless 'brigade release Tally' has it)",
+		"     brigade work-item list --list done --tag tally",
+		"     brigade work-item release <n> Tally " + version + "   (each one whose work is in the tag v" + version + ", 542 too)",
+		"     brigade release publish Tally " + version,
+		"     brigade work-item close <n> done   (each one whose landing comment says that nothing ships)",
+		"     brigade roadmap --project Tally",
+		"     brigade work-item close <roadmap item> done   (each one to settle, when all work under it is closed or out, and no part of its goal is without a work item)",
+	} {
+		b.WriteString(script + ": " + line + "\n")
+	}
+	return b.String()
+}
+
+// The board's step is the last thing that a release prints, one time, and
+// no script of a release runs `brigade` (ADR 0009). `newScratch` puts a
+// stand-in for `brigade` first on the PATH of every test of a scratch
+// repository: it fails, and writes its call where the end of the test reads
+// it. So each of those tests holds that a release makes no call to the
+// board; this one says it by name, and shows that the stand-in is what a
+// script would find. `TestReleaseWithNoBrigadeOnThePath` is the run with no
+// `brigade` at all.
+func TestReleasePrintsTheBoardsStepAndRunsNoneOfIt(t *testing.T) {
+	s := newScratch(t)
+	s.withSection("0.0.1")
+	s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
+	const words = "write the release on the board"
+	got := s.release("0.0.1")
+	step := boardStep("release", "0.0.1")
+	if got.code != 0 || !strings.HasSuffix(got.stdout, "release: 6. the marketplace is at 0.0.1: the release is done\n"+step) || strings.Count(got.stdout, words) != 1 {
+		t.Fatalf("the release prints the board's step last, one time: %+v", got)
+	}
+	// `make release-pin` by itself prints the same step, as its own lines.
+	got = s.command([]string{"work_item=542"}, "make", "release-pin", "version=0.0.1")
+	if got.code != 0 || got.stderr != "" || !strings.HasSuffix(got.stdout, boardStep("release-pin", "0.0.1")) || strings.Count(got.stdout, words) != 1 {
+		t.Fatalf("make release-pin prints the board's step last, one time: %+v", got)
+	}
+	// A dry run prints it after its line 6, before its own last line.
+	got = s.release("0.0.2", "DRY_RUN=1")
+	if got.code != 0 || !strings.HasSuffix(got.stdout, boardStep("release: DRY_RUN=1", "0.0.2")+"release: DRY_RUN=1: nothing is changed in the tree, and no tag is made\n") || strings.Count(got.stdout, words) != 1 {
+		t.Fatalf("the dry run prints the board's step: %+v", got)
+	}
+	// None of the step was run: the stand-in got no call.
+	unknown := filepath.Join(s.gh, "unknown")
+	if calls, err := os.ReadFile(unknown); err == nil {
+		t.Fatalf("a release ran brigade:\n%s", calls)
+	}
+	// The control: a script that does call `brigade` finds the stand-in,
+	// and the call is seen.
+	if got := s.command(nil, "sh", "-c", "brigade release Tally"); got.code != 1 {
+		t.Fatalf("the stand-in for brigade: %+v", got)
+	}
+	if calls := string(must(os.ReadFile(unknown))); calls != "brigade release Tally\n" {
+		t.Fatalf("the stand-in for brigade wrote %q", calls)
+	}
+	if err := os.Remove(unknown); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A release needs no `brigade`: with none on the PATH, a release runs to its
+// end and prints the board's step, and so do `release-pin` by itself and a
+// dry run. The PATH here is the stand-ins without the one for `brigade`,
+// and each directory of the test's own PATH that holds no `brigade`. When a
+// directory that is left out holds a tool that a release needs, this machine
+// cannot make such a PATH, and the test is skipped: CI's runner has no
+// `brigade`, so nothing is left out there and the test runs.
+func TestReleaseWithNoBrigadeOnThePath(t *testing.T) {
+	s := newScratch(t)
+	if err := os.Remove(filepath.Join(s.tools, "brigade")); err != nil {
+		t.Fatal(err)
+	}
+	dirs := []string{s.tools}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		if dir == "" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, "brigade")); err == nil {
+			continue
+		}
+		dirs = append(dirs, dir)
+	}
+	path := "PATH=" + strings.Join(dirs, string(os.PathListSeparator))
+	if got := s.command([]string{path}, "sh", "-c", "command -v brigade"); got.code == 0 {
+		t.Fatalf("this PATH still has a brigade: %+v", got)
+	}
+	const tools = "for tool in sh go cat cp rm mkdir awk sed grep mktemp sort cut tr xargs; do command -v \"$tool\" >/dev/null || { echo \"$tool\"; exit 1; }; done; command -v sha256sum >/dev/null || command -v shasum >/dev/null || { echo shasum; exit 1; }"
+	if got := s.command([]string{path}, "sh", "-c", tools); got.code != 0 {
+		t.Skipf("a directory of the PATH that holds brigade is the only one with this tool: %s", got.stdout)
+	}
+	s.withSection("0.0.1")
+	s.write(filepath.Join(s.gh, "api"), "false 5\n", 0o600)
+	if got := s.release("0.0.1", path); got.code != 0 || !strings.HasSuffix(got.stdout, "release: 6. the marketplace is at 0.0.1: the release is done\n"+boardStep("release", "0.0.1")) {
+		t.Fatalf("a release with no brigade on the PATH: %+v", got)
+	}
+	if got := s.command([]string{"work_item=542", path}, "sh", "scripts/release-pin.sh", "0.0.1"); got.code != 0 || got.stderr != "" || !strings.HasSuffix(got.stdout, boardStep("release-pin", "0.0.1")) {
+		t.Fatalf("release-pin with no brigade on the PATH: %+v", got)
+	}
+	if got := s.release("0.0.2", "DRY_RUN=1", path); got.code != 0 || !strings.HasSuffix(got.stdout, boardStep("release: DRY_RUN=1", "0.0.2")+"release: DRY_RUN=1: nothing is changed in the tree, and no tag is made\n") {
+		t.Fatalf("a dry run with no brigade on the PATH: %+v", got)
 	}
 }
 
@@ -1236,7 +1360,7 @@ func TestReleaseWhoseTagPushFails(t *testing.T) {
 	got := lost.release("0.0.1")
 	commit := lost.git("rev-parse", "v0.0.1^{commit}")
 	if got.code != 0 || ownLines(got.stderr) != "" || !strings.Contains(got.stdout, "release: 4. the push of the tag v0.0.1 gave an error, and origin has the tag on the release commit: the release goes on\n") ||
-		!strings.HasSuffix(got.stdout, "release: 6. the marketplace is at 0.0.1: the release is done\n") || commit != lost.git("rev-parse", "HEAD^") || lost.git("ls-remote", "origin", "refs/tags/v0.0.1^{}") != commit+"\trefs/tags/v0.0.1^{}" {
+		!strings.HasSuffix(got.stdout, "release: 6. the marketplace is at 0.0.1: the release is done\n"+boardStep("release", "0.0.1")) || commit != lost.git("rev-parse", "HEAD^") || lost.git("ls-remote", "origin", "refs/tags/v0.0.1^{}") != commit+"\trefs/tags/v0.0.1^{}" {
 		t.Fatalf("a push whose answer is lost, with the tag on origin: %+v", got)
 	}
 
@@ -1645,7 +1769,7 @@ func TestReleasePinRefusals(t *testing.T) {
 	if err := os.Remove(filepath.Join(s.gh, "calls")); err != nil {
 		t.Fatal(err)
 	}
-	if got := pin("0.0.1", "GH_REPO=another/repository"); got != (ran{0, "release-pin: the marketplace is at 0.0.1 already (the commit " + released + "): nothing is changed\n", ""}) {
+	if got := pin("0.0.1", "GH_REPO=another/repository"); got != (ran{0, "release-pin: the marketplace is at 0.0.1 already (the commit " + released + "): nothing is changed\n" + boardStep("release-pin", "0.0.1"), ""}) {
 		t.Fatalf("a second run of release-pin: %+v", got)
 	}
 	same("a second run of release-pin")
@@ -1741,7 +1865,7 @@ func TestReleaseThatStoppedBeforeItsPin(t *testing.T) {
 	s.git("push", "-q", "origin", "master")
 	between := s.git("rev-parse", "HEAD")
 	got = s.command([]string{"work_item=542"}, "make", "release-pin", "version=0.0.1")
-	if got.code != 0 || got.stderr != "" || got.stdout != "release-pin: the marketplace is at 0.0.1 (the commit "+released+"): from now on members get the release\n" {
+	if got.code != 0 || got.stderr != "" || got.stdout != "release-pin: the marketplace is at 0.0.1 (the commit "+released+"): from now on members get the release\n"+boardStep("release-pin", "0.0.1") {
 		t.Fatalf("make release-pin after the stop: %+v", got)
 	}
 	head := s.git("rev-parse", "HEAD")
@@ -1780,7 +1904,7 @@ func TestReleaseThatStoppedBeforeItsPin(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.git("push", "-q", "origin", "master")
-	if got := pin(); got != (ran{0, "release-pin: the marketplace is at 0.0.2 already (the commit " + second + "): nothing is changed\n", ""}) {
+	if got := pin(); got != (ran{0, "release-pin: the marketplace is at 0.0.2 already (the commit " + second + "): nothing is changed\n" + boardStep("release-pin", "0.0.2"), ""}) {
 		t.Fatalf("the same command after the push: %+v", got)
 	}
 }
@@ -2017,7 +2141,7 @@ func TestReleasePinThatASignalEndsAfterItsCommit(t *testing.T) {
 					t.Fatalf("after that signal: HEAD %s, the release commit %s, origin %q", s.git("rev-parse", "HEAD"), released, s.git("ls-remote", "origin", "refs/heads/master"))
 				}
 				s.git("push", "-q", "origin", "master")
-				if got := s.command([]string{"work_item=542"}, shell, "scripts/release-pin.sh", "0.0.1"); got != (ran{0, "release-pin: the marketplace is at 0.0.1 already (the commit " + released + "): nothing is changed\n", ""}) {
+				if got := s.command([]string{"work_item=542"}, shell, "scripts/release-pin.sh", "0.0.1"); got != (ran{0, "release-pin: the marketplace is at 0.0.1 already (the commit " + released + "): nothing is changed\n" + boardStep("release-pin", "0.0.1"), ""}) {
 					t.Fatalf("release-pin after the push: %+v", got)
 				}
 			})

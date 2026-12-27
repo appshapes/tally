@@ -25,6 +25,12 @@
 # When the file has that commit already, it changes nothing, says so, and exits 0: so the same command can
 # run again after a stop.
 #
+# At each of its two good ends it prints the board's step last (`board_step` of `scripts/release-lib.sh`, ADR
+# 0009), and runs none of it. `scripts/release.sh` prints that step itself, after its own last line, and says
+# so with RELEASE_PIN_IN_RELEASE=1: this script then leaves the step out, so that a release prints it one time.
+# A stop prints no step, also one that comes after the marketplace is moved: the same command once more then
+# finds the marketplace at the release, changes nothing, and prints it.
+#
 # Every line it prints of its own begins `release-pin: `. POSIX sh.
 set -eu
 
@@ -37,6 +43,11 @@ here=$(dirname "$0")
 market=.claude-plugin/marketplace.json
 v=${1:-}
 work_item=${work_item:-}
+
+# board prints the board's step, unless `scripts/release.sh` runs this script and prints the step itself.
+board() {
+  [ "${RELEASE_PIN_IN_RELEASE:-0}" = 1 ] || board_step "" "$v" "$work_item"
+}
 
 # ---- the refusals ---------------------------------------------------------------------------------------------
 why=$(sh "$here/release-version.sh" "$v" 2>&1) || die "$why (usage: make release-pin version=<n>.<n>.<n> work_item=<n>)"
@@ -98,6 +109,7 @@ fi
 want=$(sh "$here/marketplace.sh" "$commit") || die "cannot make the marketplace file for the commit $commit"
 if [ -f "$market" ] && [ "$(cat "$market")" = "$want" ]; then
   say "the marketplace is at $v already (the commit $commit): nothing is changed"
+  board
   exit 0
 fi
 # back puts the marketplace file back to what the commit holds, in the index and in the tree. Only a file that
@@ -145,3 +157,4 @@ mkdir -p "$(dirname "$market")" || die "cannot make the directory of $market"
 printf '%s\n' "$want" > "$market" || stopped "$market could not be written"
 make push message="$work_item: Point the marketplace at $v" || stopped "make push failed"
 say "the marketplace is at $v (the commit $commit): from now on members get the release"
+board

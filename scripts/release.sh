@@ -24,9 +24,14 @@
 #      then on members get the release. `make release-pin version=<version> work_item=<n>` is this line by
 #      itself, for a release that stopped before it.
 #
-# With DRY_RUN=1 it does line 2 in a copy of the tree, prints the checksums, and prints lines 3 to 6. It reads
-# nothing of the network and changes nothing in the tree. A refusal of line 1 that a look at this clone gives is
-# printed, with what a run that is no dry run does, and the dry run goes on.
+# After line 6 it prints the board's step, and runs none of it (ADR 0009): whoever cut the release writes it
+# on the Brigade Board by hand, once the release's work item is in Done. The step is no line of the release:
+# no line needs `brigade`. `make release-pin` by itself prints the step also. A stop prints none. After a stop
+# that left the marketplace moved, `make release-pin` once more changes nothing and prints it.
+#
+# With DRY_RUN=1 it does line 2 in a copy of the tree, prints the checksums, and prints lines 3 to 6 and the
+# board's step. It reads nothing of the network and changes nothing in the tree. A refusal of line 1 that a look
+# at this clone gives is printed, with what a run that is no dry run does, and the dry run goes on.
 #
 # A release that stopped (point 47, "A release that stopped"): the line that a stop prints begins
 # `release: STOPPED` and says which stop it is and what comes next. A signal is a stop also: from line 2 on, a
@@ -150,7 +155,7 @@ if [ "$dry_run" = 1 ]; then
 else
   ci_green "$start" || die "no green run of ci.yml on the commit this release starts from, and nothing is changed: $ci_said"
 fi
-# ---- with DRY_RUN=1: line 2 in a copy of the tree, and lines 3 to 6 as text ----------------------------------
+# ---- with DRY_RUN=1: line 2 in a copy of the tree, and lines 3 to 6 and the board's step as text -------------
 if [ "$dry_run" = 1 ]; then
   work=$(mktemp -d "${TMPDIR:-/tmp}/tally-release-dry-run.XXXXXX") || die "cannot make a directory for the copy of the tree"
   # The directory is one that mktemp made, and this run removes it at its end. The form is the launcher's
@@ -207,6 +212,7 @@ if [ "$dry_run" = 1 ]; then
   # No pipe from the script: a pipe hides the failure of its left side.
   form=$(sh "$here/marketplace.sh" 0000000000000000000000000000000000000000) || die "DRY_RUN=1: cannot make the marketplace file's form"
   printf '%s\n' "$form" | sed 's/0000000000000000000000000000000000000000/<the commit of the release>/'
+  board_step "DRY_RUN=1: " "$v" "$work_item"
   say "DRY_RUN=1: nothing is changed in the tree, and no tag is made"
   exit 0
 fi
@@ -333,6 +339,10 @@ phase=pin
 # says where the marketplace is and what comes next: release-pin can stop after the marketplace is moved
 # also. Any other line of it is a refusal, which changed nothing. So this script's own line says only what is
 # sure.
-work_item=$work_item sh "$here/release-pin.sh" "$v" || die "STOPPED: the release v$v is published, and release-pin stopped. When its line before this one begins STOPPED, that line says where the marketplace is and what comes next. Else release-pin changed nothing: mend what its line names, and run make release-pin version=$v work_item=$work_item"
+# release-pin leaves the board's step out here (RELEASE_PIN_IN_RELEASE=1): this script prints it after its line 6.
+work_item=$work_item RELEASE_PIN_IN_RELEASE=1 sh "$here/release-pin.sh" "$v" || die "STOPPED: the release v$v is published, and release-pin stopped. When its line before this one begins STOPPED, that line says where the marketplace is and what comes next. Else release-pin changed nothing: mend what its line names, and run make release-pin version=$v work_item=$work_item"
 trap - HUP INT TERM
 say "6. the marketplace is at $v: the release is done"
+
+# ---- after the release: the board's step, printed and never run -----------------------------------------------
+board_step "" "$v" "$work_item"

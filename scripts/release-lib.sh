@@ -2,6 +2,8 @@
 # What the release's scripts share. They read it with `.`; it is not run by itself, and it changes nothing.
 # `scripts/marketplace.sh`, `scripts/release.sh`, `scripts/release-pin.sh` and `scripts/release-ci-check.sh`
 # read it. POSIX sh.
+#
+# `board_step` prints through `say`, which each script that calls it has.
 # shellcheck shell=sh
 
 # The repository that the marketplace file names, and that a release is made from. It is in this one place:
@@ -57,4 +59,21 @@ release_above() {
       return 0
     fi
   done
+}
+
+# board_step <prefix> <version> <work item>: the board's step, the last thing that a release prints (ADR 0009).
+# It is printed and never run: whoever cut the release writes it on the Brigade Board by hand, and no script
+# of a release needs `brigade`. Which work a release carried is in the work items' landing comments, which a
+# person or a session reads. The gates rule file holds the whole of the step: the order, and what each
+# command is refused over. The prefix stands before the first line's words: a dry run's `DRY_RUN=1: `, or
+# nothing.
+board_step() {
+  say "${1}after the release, by hand, once work item $3 is in Done: write the release on the board, one command at a time (docs/agent/repository/gates.md, \"A release is written on the board\"):"
+  say "     brigade release add Tally $2   (unless 'brigade release Tally' has it)"
+  say "     brigade work-item list --list done --tag tally"
+  say "     brigade work-item release <n> Tally $2   (each one whose work is in the tag v$2, $3 too)"
+  say "     brigade release publish Tally $2"
+  say "     brigade work-item close <n> done   (each one whose landing comment says that nothing ships)"
+  say "     brigade roadmap --project Tally"
+  say "     brigade work-item close <roadmap item> done   (each one to settle, when all work under it is closed or out, and no part of its goal is without a work item)"
 }
