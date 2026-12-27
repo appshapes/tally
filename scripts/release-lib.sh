@@ -61,7 +61,8 @@ release_above() {
   done
 }
 
-# board_step <prefix> <version> <work item>: the board's step, the last thing that a release prints (ADR 0009).
+# board_step <prefix> <version> <work item>: the board's step, the last thing that a release prints (ADR 0009,
+# ADR 0012).
 # It is printed and never run: whoever cut the release writes it on the Brigade Board by hand, and no script
 # of a release needs `brigade`. Which work a release carried is in the work items' landing comments, which a
 # person or a session reads. The gates rule file holds the whole of the step: the order, and what each
@@ -69,10 +70,16 @@ release_above() {
 # nothing.
 board_step() {
   say "${1}after the release, by hand, once work item $3 is in Done: write the release on the board, one command at a time (docs/agent/repository/gates.md, \"A release is written on the board\"):"
-  say "     brigade release add Tally $2   (unless 'brigade release Tally' has it)"
+  say "     brigade release Tally   (the releases, with the one to come)"
+  say "     brigade release rename Tally <the one to come> $2   (when $2 is not there, and the one to come has another number and never came out)"
+  say "     brigade release add Tally $2   (when $2 is not there, and none is to come)"
+  say "     brigade release show Tally $2   (the work items that it has already)"
   say "     brigade work-item list --list done --tag tally"
-  say "     brigade work-item release <n> Tally $2   (each one whose work is in the tag v$2, $3 too)"
+  say "     brigade work-item release <n> Tally $2   (each one whose work is in the tag v$2 and that the release does not have yet, $3 too)"
+  say "     brigade work-item release <n> Tally $2 --not   (before the next line, each one that the release has and whose work is not in the tag)"
   say "     brigade release publish Tally $2"
+  say "     brigade release add Tally <next>   (the release to come after $2, unless one is to come already)"
+  say "     brigade work-item release <n> Tally <next>   (each one in Done whose work ships and is not in the tag)"
   say "     brigade work-item close <n> done   (each one whose landing comment says that nothing ships)"
   say "     brigade roadmap --project Tally"
   say "     brigade work-item close <roadmap item> done   (each one to settle, when all work under it is closed or out, and no part of its goal is without a work item)"

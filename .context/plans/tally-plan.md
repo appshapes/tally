@@ -979,7 +979,8 @@ and 3, and the comments on the work item) and the facts of experiment E5:
          stopped before it. It refuses, with one line, unless the tree is clean, the branch is `master`
          and origin's, the tag `v<v>` is on origin with its commit in `master`, and the release `v<v>`
          is published with its five files.
-      After line 6 it prints the board's step, and runs none of it (Step 14, ADR 0009). The step is no
+      After line 6 it prints the board's step, and runs none of it (Step 14, ADR 0009; the lines
+      on the release to come, ADR 0012). The step is no
       line of the release. `make release-pin` by itself prints it also.
       With `DRY_RUN=1` it does line 2 in a copy of the tree and prints lines 3 to 6 and the board's step.
     - **A release that stopped** (written on 2026-11-28, before the build of Step 5b; the text before
@@ -3081,6 +3082,12 @@ a later step of Tally (step 8); and this session goes on as the reviewing sessio
     with ADR 0010. **From that word on "the owner" is Frank.** What Rjae ruled in the points above stands
     until Frank changes it. This section's title and the title of section 7 mean Frank for whatever is
     decided next. Frank's session `frank-tally-main` reported that day that Frank takes the ownership.
+14. **The next release stands on the board before it is cut.** **Ruled on 2026-12-27 by Frank**, the owner, in
+    the question dialog of the session `frank-tally-main` (decision d443e306 on work item 697). Rjae had decided
+    that day that the rule goes to every repository of `appshapes` but Muster (decision d1e1e307 on the project
+    Brigade). Whoever cuts a release adds the next one to the board, and a landing puts its work item into it.
+    The word: "Yes, do it now (Recommended)". Not chosen: later, and not for Tally. It is ADR 0012, and no step
+    of this plan.
 
 No point of this section waits for the owner, and none waits for the reviewing session. The first release is
 work item 660, under roadmap item 657. The repository is public, as Rjae told Frank on 2026-12-27. Rjae's

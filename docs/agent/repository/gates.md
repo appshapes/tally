@@ -46,8 +46,9 @@
     board's step. When the line of `release-pin` says that the marketplace is at `<v>`, or after that
     `git push`, the release is done: once the tree is clean and `master` is origin's,
     `make release-pin version=<v> work_item=<n>` once more changes nothing and prints the step.
-- **A release is written on the board** ([ADR 0009](../../decisions/0009-close-finished-work-with-a-release.md);
-  the rule is in [conventions.md](conventions.md)). `make release` prints this step after its last line, and
+- **A release is written on the board** ([ADR 0009](../../decisions/0009-close-finished-work-with-a-release.md),
+  [ADR 0012](../../decisions/0012-keep-the-next-release-on-the-board.md); the rules are in
+  [conventions.md](conventions.md)). `make release` prints this step after its last line, and
   so does `make release-pin` by itself. Neither runs any of it, and no script of a release needs `brigade`.
   Whoever cut the release does it by hand, one command at a time, once the marketplace is at the release
   and the release's own work item is in Done. That work item's landing comment names this step as what is
@@ -55,13 +56,18 @@
   cannot come before the move to Done.
 
   ```sh
-  brigade release Tally                           # the releases the board has
-  brigade release add Tally <v>                   # when <v> is not among them
+  brigade release Tally                           # the releases the board has, with the one to come
+  brigade release rename Tally <to come> <v>      # when <v> is not there, and <to come> never came out
+  brigade release add Tally <v>                   # when <v> is not there, and none is to come
+  brigade release show Tally <v>                  # the work items that it has already
   brigade work-item list --list done --tag tally  # the work items in Done
   brigade work-item show <n>                      # each one's landing comment
   git merge-base --is-ancestor <commit> v<v> && echo in   # is its commit in the release's tag?
-  brigade work-item release <n> Tally <v>         # each one whose work this release carries, its own too
+  brigade work-item release <n> Tally <v>         # each one it carries and does not have yet, its own too
+  brigade work-item release <n> Tally <v> --not   # before `publish`: each one it has that is not in the tag
   brigade release publish Tally <v>               # it is out
+  brigade release add Tally <next>                # the release to come, unless one is to come already
+  brigade work-item release <n> Tally <next>      # each one in Done whose work ships and is not in the tag
   brigade work-item close <n> done                # each one whose landing comment says that nothing ships
   brigade roadmap --project Tally                 # the roadmap items: look at each one under `to settle`
   brigade work-item show <roadmap item>           # how each work item under it stands, and when it is reached
@@ -70,15 +76,20 @@
   ```
 
   - *The order matters.* `publish` is refused (`unfinished`) while a work item that names the release is not
-    done: finish it, or ask the owner where its work goes, which `--unfinished <release>` or
-    `--unfinished none` says. Naming a work item for a release that is not on the board yet is refused too,
-    and for one that is out.
+    done: finish it, or take it out with `--unfinished none`. It goes into a release again when it lands
+    again. Naming a work item for a release that is not on the board yet is refused too, and for one that is
+    out.
   - *What a release carries.* "The next release" in a landing comment can be a later one than this: work
-    that landed after the tag is not in it, and stays in Done for the release after. A landing comment from
-    before 2026-12-27 does not say what ships: read what the work item changed.
+    that landed after the tag is not in it, and stays in Done for the release after. A landing puts its work
+    item into the release to come, so most of them are there before the cut, and the tag decides which of
+    them stay. A cut that takes another number renames the release to come, so the board has the number that
+    holds, and a landing comment can have the one before. A landing comment from before 2026-12-27 does not
+    say what ships: read what the work item changed.
   - *What the release carried leaves the lists by itself*, and nobody closes it. A work item that was
     forgotten goes in afterwards with `brigade release carried Tally <v> <n>`. A second `publish` carries
-    nothing more.
+    nothing more. One that did not come out in it takes three commands, or it never leaves the lists:
+    `brigade release carried Tally <v> <n> --not`, `brigade work-item release <n> Tally <v> --not`, and
+    `brigade work-item release <n> Tally <next>`.
   - *A roadmap item is judged from its own page.* `brigade roadmap` counts a work item in Done as done, so
     its count is not the test. `brigade work-item show <roadmap item>` prints each work item under it with
     its list, and the word after the comma tells: `done` or `dropped` has ended, also with
@@ -94,10 +105,14 @@
     `brigade requirement mark Tally <label> <answer>` for a `to say:` or an `in doubt:`, and
     `brigade release confirm Tally <v> <label>` for a yes to what was said ahead of the release.
   - *A release that is not out.* A release whose `release.yml` failed is not published: nothing of it is
-    written on the board. One that was forgotten is written later, with its day:
+    written on the board. The number of its tag never comes out: rename the release to come to the next version
+    at once. A release that came out and was forgotten here gets its whole step later, before the next
+    cut's step, which would rename it and so lose it. Its `publish` line names the day:
     `brigade release publish Tally <v> --published <YYYY-MM-DD>`.
   - *Never run this step to try it.* Its first real run was for the release 0.1.0, on 2026-12-27, and each
-    command of the block above did what this bullet says. Where a later run shows it wrong, correct it.
+    command of the block above did what this bullet says. The lines for the release to come are newer (work
+    item 697): `release add` and `work-item release` ran for 0.1.1 on that day, and `rename`, `--not` and the
+    two lines after `publish` had no run in a release yet. Where a later run shows it wrong, correct it.
 - **The marketplace file**, `.claude-plugin/marketplace.json`, names the commit of the last release: a
   member's install takes the plugin's files from that commit (ADR 0007). Never write it by hand: only the
   release's last step writes it, with `scripts/marketplace.sh`. `make checksums-check` holds it to that

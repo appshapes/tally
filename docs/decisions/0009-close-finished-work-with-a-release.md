@@ -1,6 +1,6 @@
 # 0009. Close finished work with a release, and write the release on the board
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by 0012
 - **Date:** 2026-12-27
 - **Supersedes:** none
 

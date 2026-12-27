@@ -974,7 +974,7 @@ func TestReleaseSteps(t *testing.T) {
 	}
 }
 
-// boardStep is the board's step as a release prints it (ADR 0009). `first` is
+// boardStep is the board's step as a release prints it (ADR 0009, ADR 0012). `first` is
 // what stands before the first line's words: the name of the script whose
 // lines they are, and `DRY_RUN=1` behind it in a dry run. Each line after
 // the first has the script's name alone. The release's work item is 542 in
@@ -984,10 +984,16 @@ func boardStep(first, version string) string {
 	var b strings.Builder
 	b.WriteString(first + `: after the release, by hand, once work item 542 is in Done: write the release on the board, one command at a time (docs/agent/repository/gates.md, "A release is written on the board"):` + "\n")
 	for _, line := range []string{
-		"     brigade release add Tally " + version + "   (unless 'brigade release Tally' has it)",
+		"     brigade release Tally   (the releases, with the one to come)",
+		"     brigade release rename Tally <the one to come> " + version + "   (when " + version + " is not there, and the one to come has another number and never came out)",
+		"     brigade release add Tally " + version + "   (when " + version + " is not there, and none is to come)",
+		"     brigade release show Tally " + version + "   (the work items that it has already)",
 		"     brigade work-item list --list done --tag tally",
-		"     brigade work-item release <n> Tally " + version + "   (each one whose work is in the tag v" + version + ", 542 too)",
+		"     brigade work-item release <n> Tally " + version + "   (each one whose work is in the tag v" + version + " and that the release does not have yet, 542 too)",
+		"     brigade work-item release <n> Tally " + version + " --not   (before the next line, each one that the release has and whose work is not in the tag)",
 		"     brigade release publish Tally " + version,
+		"     brigade release add Tally <next>   (the release to come after " + version + ", unless one is to come already)",
+		"     brigade work-item release <n> Tally <next>   (each one in Done whose work ships and is not in the tag)",
 		"     brigade work-item close <n> done   (each one whose landing comment says that nothing ships)",
 		"     brigade roadmap --project Tally",
 		"     brigade work-item close <roadmap item> done   (each one to settle, when all work under it is closed or out, and no part of its goal is without a work item)",

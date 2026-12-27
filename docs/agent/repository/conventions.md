@@ -29,8 +29,9 @@
   Brigade package's `work-item-start` skill. To finish one, first remove its scratch, as the bullet on
   scratch below says, and keep from it what the comment has to show. Then write one comment that says where
   the work landed, how each done criterion was checked and what is still open, and that says in words what
-  ships: that the release `<version>` carries the work, that the next release does, or that nothing ships.
-  Then move it to Done. Done is not closed: a release closes it (the bullet on that below). Never put a
+  ships: that the release `<version>` carries the work, one that is out or the one to come, or that nothing
+  ships. Then move it to Done, and after that put work that ships into its release (the bullet "The board's
+  releases are kept ahead"). Done is not closed: a release closes it (the bullet on that below). Never put a
   secret, a credential or a customer's name on a work item.
 - **The project Tally** on the board (work item 659) says what Tally must do: `brigade project show Tally`
   prints its requirements (`R1` and on), what is out of scope, and its roadmap. A new work item goes under
@@ -47,16 +48,27 @@
   requirement changes only at the owner's word.
 - **A release is written on the board, and closes the finished work** (the owner's ruling of 2026-12-27 on
   work item 659, ADR 0009). A work item stays open in Done until a release of Tally. Whoever cut the release
-  then writes it on the board. The Done work whose landing comment says that this release or the next one
-  carries it, and whose commits are in the release's tag, leaves the lists with it, the release's own work
-  item among it. The Done work whose landing comment says that nothing ships is closed. Work ships when it
-  changes what a member's install gets: a file under `plugin/`, or the program and its build. A work item
-  that also carries another repository's tag, while part of its work waits on that repository's release,
-  stays. A roadmap item of the project with nothing left on the lists is closed last, once every work item
-  under it is closed or went out with a release. That rests on every part of a goal having a work item under
-  its roadmap item: a session that sees a part with none says so to the owner, and leaves the roadmap item
-  open until the owner has answered. The commands and their order are in [gates.md](gates.md), "A release
-  is written on the board". Outside a release, closing is the owner's word.
+  then writes it on the board. The Done work that ships and whose commits are in the release's tag leaves the
+  lists with it, the release's own work item among it. The Done work whose landing comment says that nothing
+  ships is closed. Work ships when it changes what a member's install gets: a file under `plugin/`, or the
+  program and its build. A work item that also carries another repository's tag, while part of its work waits
+  on that repository's release, stays. A roadmap item of the project with nothing left on the lists is closed
+  last, once every work item under it is closed or went out with a release. That rests on every part of a goal
+  having a work item under its roadmap item: a session that sees a part with none says so to the owner, and
+  leaves the roadmap item open until the owner has answered. The commands and their order are in
+  [gates.md](gates.md), "A release is written on the board". Outside a release, closing is the owner's word.
+- **The board's releases are kept ahead** (the owner's word of 2026-12-27, decision d443e306 on work item
+  697, ADR 0012), so that the project's page says which release comes next and what it carries. Whoever cuts
+  a release publishes it on the board and then adds the next one as one to come, under the number it is
+  expected to take: the next patch version (`0.1.1` after `0.1.0`), unless the owner has named another. A cut
+  that takes another number renames it. Neither calls a release: that stays the owner's. A landing puts its
+  work item into the release that carries the work, `brigade work-item release <number> Tally <version>`,
+  when the work item goes to Done and not before. Work that ships nothing goes into none, and unfinished
+  work whose commits a release happens to carry puts nothing on the board. When no release is to come, the
+  landing adds it (`brigade release add Tally <version>`). Three cases differ. The release's own work item
+  goes in with the board's step, after a rename, and not at its landing. Work that a published release already
+  carried goes in with `brigade release carried Tally <version> <number>`. Work that also waits on another
+  repository's release goes into that release too, so that Tally's does not take it off the lists.
 - **The plan** is `.context/plans/tally-plan.md`. Work it one step at a time, in its order. A step is finished
   when each of its done criteria was shown on the running thing, with the output in the work item's comment: a
   green build proves nothing by itself. `.context/plans/tally-execution-log.md` gets one row for each finished
