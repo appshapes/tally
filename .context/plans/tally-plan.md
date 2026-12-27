@@ -27,6 +27,12 @@ them is [ADR 0001](../../docs/decisions/0001-keep-time-and-tokens-per-work-item-
    8): the one question on a bullet of `invariants.md`, which the reviewing session decided that same day,
    and the reading of the repository before it is public. Since 2026-12-27 a release closes the finished
    work (section 8, point 12; ADR 0009): outside a release, closing a work item stays the owner's.
+   **Since Rjae's word of 2026-12-27, 18:08 UTC, the owner is Frank** (section 8, point 13; ADR 0010). What
+   this point calls the owner's alone is Frank's, but for a change in Brigade, which needs the word of
+   Brigade's owner, Rjae. Where this point or a step says to ask the owner, or to ask "him", a session asks
+   Frank, and it writes the answer down, as the conventions rule file says. Where this plan tells what the
+   owner ruled, said, did or was asked before that word, "the owner", "he", "him" and "his" are Rjae: those
+   texts keep their words, and what Rjae ruled stands until Frank changes it.
 4. Build only what the step names. No option, flag, file or command that this plan does not name.
 5. The reviewing session's own checks are in `scripts/review/`, with a page that says what each does. A
    review tries what a step's list does not name, on the built command.
@@ -2788,6 +2794,40 @@ program.
 **Stop and ask if** a change would run a command against the team's board, would change a file under
 `plugin/` or the program, or would change a rule of `invariants.md`.
 
+### Step 15. Frank is the owner of Tally (work item 665)
+
+Rjae's word of 2026-12-27 (section 8, point 13). The advisor session `advisor-tally-rjae` builds it, with an
+agent's review before the push: the option that Rjae chose said so in the dialog, and the decision on the
+board does not carry that sentence. It is pushed after the first release (work item 660), so that origin
+does not move under a release. Nothing of this step ships: no file under `plugin/` changes, and none of the
+program.
+
+**Do**
+
+1. ADR 0010, with its line in the index: Rjae's words, what was put to Rjae and what was turned down.
+2. `docs/agent/repository/conventions.md`. One bullet is new, and it is the first: "The owner of Tally is
+   Frank". It says since which word, that "the owner" in a rule is Frank and in a record of an earlier
+   ruling Rjae, how a session asks Frank and writes the answer down, and what stays Rjae's. The bullet on
+   Brigade says whose word a change there needs, and who asks for it. The file's title names the owner, and
+   so does its line in `AGENTS.md`.
+3. `docs/agent/repository/invariants.md`. The last of its opening lines sends the reader to the conventions
+   rule file for who the owner is. No rule changes, and the first sentence keeps the words that section 8,
+   point 10, records.
+4. Section 1, point 3, of this plan says who the owner is, and how to read its older texts. The last
+   paragraph of section 8 names Rjae where it tells what Rjae said, and says that work item 661 is closed.
+
+**Done when**
+
+- A session that reads the rule files alone can tell who decides what they keep for the owner, and how it
+  asks.
+- No sentence of the rule files, and none of section 1 of this plan, sends a decision on Tally to Rjae, but
+  for a change in Brigade.
+- `make check` passes, and CI is green on the commit.
+- An agent reviewed the change before the push.
+
+**Stop and ask if** a change would alter a rule of `invariants.md`, would change a file under `plugin/` or
+the program, or would rewrite a text that records what was ruled before this step.
+
 ## 6. What to carry over from Brigade's removed build
 
 The build is in `appshapes/brigade` at commit 57b659c8. Read a file with `git show 57b659c8:<path>` in a
@@ -2861,11 +2901,15 @@ have no word.
     owner's word of 2026-12-27 (section 8, point 12): Tally has a project on the board, with its
     requirements, the owner's answers on what holds and a roadmap, and the repository's rule files and its
     release step come to know it. A release closes the finished work. Built on 2026-12-27.
+15. **Frank is the owner of Tally** (work item 665; Step 15 of section 5; ADR 0010). Rjae's word of
+    2026-12-27 (section 8, point 13): what the rules keep for the owner is Frank's to decide. Built on
+    2026-12-27.
 
 ## 8. The owner's to decide
 
-**Ruled on 2026-11-28, points 9 to 11 on 2026-11-30, and point 12 on 2026-12-27.** Each of the points 0 to 7 was put to the
-owner by itself, in the conversation of his session `reviewer-session-usage-rjae`; the points 8 to 11
+**Ruled on 2026-11-28, points 9 to 11 on 2026-11-30, and points 12 and 13 on 2026-12-27.** Each of the
+points 0 to 7 was put to the owner by itself, in the conversation of his session
+`reviewer-session-usage-rjae`; the points 8 to 11
 say where their answers were given. The question and the option he
 chose, in the words put to him, are in a comment on the work item named.
 
@@ -3009,9 +3053,21 @@ a later step of Tally (step 8); and this session goes on as the reviewing sessio
       where the "I" is that session (decision fbc4ebf7 on work item 659). It is Step 14, with ADR 0009. The
       sentence that gives way, "Closing a work item is the owner's", is of the conventions rule file and
       no rule of `invariants.md`.
+13. **Who the owner is.** **Ruled on 2026-12-27 by Rjae**, the owner until then, in the question dialog of
+    the advisor session `advisor-tally-rjae` (decision a91eb758 on the project Tally). Rjae had asked that
+    day what has to change to make Frank the owner: "I really do not need decisions to come to me regarding
+    Tally since Frank is the sole developer on the project." The session read the rule files, this plan, the
+    board and GitHub for where the owner is named, and put three options: all of it goes to Frank; all but
+    the rules of `invariants.md`; not now. The word: "Option 1, but you named only one of `appshapes` repos,
+    so for clarity I will say: Tally is the ONLY repo to carry Frank as owner. All other repos, current and
+    future, default to me as owner." Option 1 was "Yes, all of it". The word came at 18:08 UTC. It is Step 15,
+    with ADR 0010. **From that word on "the owner" is Frank.** What Rjae ruled in the points above stands
+    until Frank changes it. This section's title and the title of section 7 mean Frank for whatever is
+    decided next. Frank's session `frank-tally-main` reported that day that Frank takes the ownership.
 
 No point of this section waits for the owner, and none waits for the reviewing session. The first release is
-work item 660, under roadmap item 657. The repository is public, as the owner told Frank on 2026-12-27. The
-owner's word came that day: Frank calls the first release, with the version 0.1.0 (decision 2d05bad7 on work
-item 660). To call each later release is the owner's. Work item 661, the check on Linux under roadmap item
-658, is in Done since that day (row T-81 of the execution log).
+work item 660, under roadmap item 657. The repository is public, as Rjae told Frank on 2026-12-27. Rjae's
+word as the owner came that day: Frank calls the first release, with the version 0.1.0 (decision 2d05bad7 on
+work item 660). To call each later release is the owner's, and the owner is Frank since Rjae's word of that
+day, 18:08 UTC (point 13). Work item 661, the check on Linux under roadmap item 658, was closed at the first
+release, as the roadmap items 655 to 658 were (row T-83 of the execution log).
