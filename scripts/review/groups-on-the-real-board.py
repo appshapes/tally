@@ -4,7 +4,7 @@
 usage: groups-on-the-real-board.py <the built tally>
 
 It writes a few session files of its own into Tally's directory (which must be empty or absent), runs the three
-reports, works out the groups by itself from brigade's three answers, compares, and removes its files again.
+reports, works out the groups by itself from brigade's answers, compares, and removes its files again.
 It prints numbers, ids' first characters, tags and roadmap titles: all of them the team's own board.
 """
 import hashlib, json, os, subprocess, sys
@@ -22,8 +22,15 @@ def brigade(*args):
 
 open_items = brigade("work-item", "list", "--all", "--json")["result"]["items"]
 closed_items = brigade("work-item", "list", "--closed", "--json")["result"]["items"]
-roadmap = brigade("roadmap", "--json")["result"]["roadmap"]
+answer = brigade("roadmap", "--json")["result"]
+roadmap = answer["roadmap"] + sorted(answer.get("ended", []), key=lambda r: r["number"])
 work = open_items + closed_items
+# The listings do not name a closed roadmap item: its own page says what is under it (ADR 0011).
+for r in answer.get("ended", []):
+    under = {c["id"] for c in brigade("work-item", "show", str(r["number"]), "--json")["result"].get("carries", [])}
+    for i in work:
+        if i["id"] in under:
+            i.setdefault("roadmap", r["number"])
 print("board: %d open, %d closed, %d roadmap items" % (len(open_items), len(closed_items), len(roadmap)))
 
 

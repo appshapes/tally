@@ -23,3 +23,4 @@ next number and listed below, in the same change as the code, the rule or the pa
 - [0008. Say in the rule on sharing that Tally shares nothing, and what its launcher downloads](0008-say-in-the-rule-on-sharing-what-the-launcher-downloads.md)
 - [0009. Close finished work with a release, and write the release on the board](0009-close-finished-work-with-a-release.md)
 - [0010. Make Frank the owner of Tally](0010-make-frank-the-owner-of-tally.md)
+- [0011. Read the ended roadmap items too for a report in groups](0011-read-the-ended-roadmap-items-for-a-report-in-groups.md)

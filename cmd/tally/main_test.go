@@ -46,6 +46,8 @@ var t0 = time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 // with no output, and a file that begins with `HANG` is a call that does
 // not come back for thirty seconds, with a child process of its own that
 // also lives thirty seconds; what follows the first line is printed first.
+// `work-item show <number> --json` is answered the same way from the file
+// `show-<number>.json` there, when there is one.
 // For each of these calls it adds one line to $HOME/brigade-calls, the
 // arguments and the names of its environment variables, and writes its
 // process id, and its child's, to $HOME/brigade-pid.
@@ -59,14 +61,22 @@ func TestMain(m *testing.M) {
 	}
 	sort.Strings(names)
 	_ = os.WriteFile(filepath.Join(os.Getenv("HOME"), "brigade-env"), []byte(strings.Join(names, " ")), 0o600)
-	if file, ok := map[string]string{
+	file, ok := map[string]string{
 		"work-item list --all --json": "open.json", "work-item list --closed --json": "closed.json", "roadmap --json": "roadmap.json",
-	}[strings.Join(os.Args[1:], " ")]; ok {
-		home := os.Getenv("HOME")
+	}[strings.Join(os.Args[1:], " ")]
+	home := os.Getenv("HOME")
+	if !ok && len(os.Args) == 5 && os.Args[2] == "show" {
+		file = "show-" + os.Args[3] + ".json"
+		_, err := os.Stat(filepath.Join(home, "board", file))
+		ok = err == nil
+	}
+	if ok || len(os.Args) == 5 {
 		if calls, err := os.OpenFile(filepath.Join(home, "brigade-calls"), os.O_APPEND|os.O_WRONLY|os.O_CREATE, 0o600); err == nil {
 			_, _ = fmt.Fprintf(calls, "%s | %s\n", strings.Join(os.Args[1:], " "), strings.Join(names, " "))
 			_ = calls.Close()
 		}
+	}
+	if ok {
 		_ = os.WriteFile(filepath.Join(home, "brigade-pid"), []byte(fmt.Sprint(os.Getpid())), 0o600)
 		answer, err := os.ReadFile(filepath.Join(home, "board", file))
 		switch {
@@ -83,7 +93,7 @@ func TestMain(m *testing.M) {
 			_, _ = os.Stdout.Write(answer)
 		}
 		// Not os.Exit: under the race detector an exit with code 0 waits one
-		// second, and a report in groups starts three of these.
+		// second, and a report in groups starts three or more of these.
 		syscall.Exit(0)
 	}
 	if len(os.Args) != 5 || os.Args[1] != "work-item" || os.Args[2] != "show" || os.Args[4] != "--json" {

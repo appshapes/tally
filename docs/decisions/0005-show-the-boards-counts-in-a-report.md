@@ -1,6 +1,6 @@
 # 0005. Show the board's counts in a report, marked as the board's
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by 0011
 - **Date:** 2026-11-28
 - **Supersedes:** 0004 in part: Tally now also reads a work item's `created_at`, and a block needs no row
 

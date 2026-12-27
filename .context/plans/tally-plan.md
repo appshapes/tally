@@ -573,7 +573,9 @@ continue."). Where one of them differs from a sentence elsewhere in this section
       `tally report --by roadmap|tag|model [--json]   the same, in groups`.
     - **What Tally asks of Brigade**, for `roadmap` and for `tag`, one call after the other:
       `brigade work-item list --all --json` (the open work items), `brigade work-item list --closed --json`
-      (the closed ones) and `brigade roadmap --json` (the roadmap items, in the roadmap's order). Each call
+      (the closed ones) and `brigade roadmap --json` (the roadmap items, in the roadmap's order). From work
+      item 672 on, for `roadmap` alone, also `brigade work-item show <number> --json` for each roadmap item
+      that ended, in the order of the third answer (ADR 0011). Each call
       is made as `tally on` makes its own (point 4 of "Rules settled for step 2"): the same four variables
       and no other, ten seconds, a process group of its own that is killed when the wait is over, at most
       8 MiB of the answer. One function makes every call to `brigade`, the one of `tally on` too.
@@ -581,10 +583,14 @@ continue."). Where one of them differs from a sentence elsewhere in this section
     - **What it reads of the answers**, and nothing else. Of each entry of `result.items` in the first
       two: `number`, `id`, `tags` (a list of texts) and `roadmap` (the number of the roadmap item the work
       item is under; the member is not there when it is under none). Of each entry of `result.roadmap` in
-      the third, in the list's order: `number`, `id` and `title`. A roadmap item is in neither listing: it
-      is known from the third answer alone. Read on 2026-11-28 on Brigade 0.61.0, team appshapes: 170
-      open, 116 closed, 18 roadmap items; 56, 41 and 23 KB.
-    - **The board is there** when all three answers are JSON with `"ok": true` and the list named above.
+      the third, in the list's order: `number`, `id` and `title`. From work item 672 on, the same three of
+      each entry of `result.ended`, the roadmap items that ended; the member is not there when none did. A
+      roadmap item is in neither listing: it is known from the third answer alone. Read on 2026-11-28 on Brigade 0.61.0,
+      team appshapes: 170 open, 116 closed, 18 roadmap items; 56, 41 and 23 KB. Of the page of a roadmap
+      item that ended: the `id` of each entry of `result.carries`, the work items under it. A work item that
+      is there, and whose entry in a listing has no `roadmap`, gets that roadmap item's number.
+    - **The board is there** when all three answers are JSON with `"ok": true` and the list named above, and
+      by roadmap item also when the page of each roadmap item that ended is JSON with `"ok": true`.
       With no `brigade` on PATH, or when one answer is anything else (no team, no board, a timeout, no
       JSON, an answer cut at the cap): there is no board. Then the command prints the rows of
       `tally report` and its last line, byte for byte, and on stderr the one line
@@ -607,7 +613,8 @@ continue."). Where one of them differs from a sentence elsewhere in this section
     - **By roadmap item.** The first line is `by roadmap item, on the board of this session's team`. Then one
       block for each roadmap item that has a row, in the roadmap's order: the rows of the work items under
       it, and the roadmap item's own row when a session was on it. Then, by number, a block for each
-      roadmap number that a work item names and the third answer does not have. Then the blocks
+      roadmap number that a work item names and the third answer does not have. From work item 672 on, the
+      roadmap items that ended stand among these, by number, each with its title. Then the blocks
       `under no roadmap item` and `not on this board`, each only when it has a row. Then `no work item` as
       `tally report` prints it, when there is one, and the last line.
     - **By tag.** The first line is `by tag, on the board of this session's team`. One block for each tag that
@@ -713,6 +720,12 @@ Settled at the review of Step 13 on 2026-11-28, at the builder's findings:
     - A roadmap item is never counted, also if a later Brigade puts one in a listing: an entry of a listing
       that has the id or the number of a roadmap item is left out of the counts.
     - A roadmap item whose number is not over 0 has no block.
+    - **A roadmap item that ended** (work item 672, ADR 0011). The two listings leave out the number of a
+      closed roadmap item, and Brigade means it so (its ADR 0027): so Tally asks for the page of each
+      roadmap item that ended. When one of these calls gives no answer, there is no board. The report would
+      otherwise put that work in `under no roadmap item`, and nothing would say that this is wrong. A page
+      with no `carries` is a roadmap item with no work under it. What a listing says of a work item holds
+      over a page.
     - In `--json`, `on_board` stands after `title`.
     - A `created_at` that is after the command's clock counts as created in the last 30 days: another
       machine's clock can be ahead.
@@ -1036,7 +1049,9 @@ Settled on 2026-11-28 for step 13, with the owner's rulings on work item 540 (hi
 43. **The board's counts in `--by roadmap` and `--by tag`.** They are the board's own numbers, for all
     members, and not this machine's: the report says so, and never adds the two kinds together.
     - **Where they come from.** The three answers of point 34, and one member more of each entry of
-      `result.items`: `created_at`, a time as RFC 3339 text. No call more, and nothing of Brigade changes.
+      `result.items`: `created_at`, a time as RFC 3339 text. No call more, and nothing of Brigade
+      changes. From work item 672 on, by roadmap item, the pages of point 34 also say which work items are
+      under a roadmap item that ended.
     - **What is counted**, for a set of work items: how many there are, how many are open (they are in
       the first answer), how many are closed (in the second), and how many were created in the last 30
       days: `created_at` is not more than 30 times 24 hours before the command's clock. A `created_at`
@@ -1048,7 +1063,9 @@ Settled on 2026-11-28 for step 13, with the owner's rulings on work item 540 (hi
     - **Every roadmap item and every tag of the board gets a block**, also one that no row is in. By
       roadmap item: all of the roadmap, in its order; then, by number, the roadmap numbers that a work
       item names and the third answer does not have; then `under no roadmap item`, when the board has
-      such a work item or the block has a row. By tag: every tag of the board, in the order of the names;
+      such a work item or the block has a row. A roadmap item that ended is one of the board's too: it has
+      its block and its counts from work item 672 on, among the second kind, by number. By tag: every tag of
+      the board, in the order of the names;
       then `no tag`, by the same rule. `roadmap items`, `not on this board` and `no work item` are as in
       point 34 and have no counts.
     - **The lines.** After the report's first line comes one line more:

@@ -5,7 +5,21 @@ A section opens with who must act: what each of the three has to do when the rel
 
 ## [Unreleased]
 
-Nothing yet.
+**Who must act**
+
+- **Team Member:** nothing.
+- **Team Admin:** nothing.
+- **Project Owner:** nothing.
+
+This release corrects `tally report --by roadmap` for finished roadmap items:
+
+- **A finished roadmap item has its block, with its title, its time and its work items.** Until now the block
+  had no title. When the roadmap item was closed, there was no block, and the time on its work items stood in
+  `under no roadmap item`.
+- **Time that was counted on a finished roadmap item itself is no longer in `not on this board`.** It is in that
+  roadmap item's block, and by tag in the block `roadmap items`.
+- **The report by roadmap item takes longer.** Tally asks Brigade one time more for each finished roadmap item,
+  about 0.2 seconds each. The other reports take as long as before.
 
 ## [0.1.0] - 2026-12-27
 

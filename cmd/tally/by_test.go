@@ -221,6 +221,99 @@ func TestRoadmapNumberThatTheRoadmapDoesNotHave(t *testing.T) {
 	}
 }
 
+// endedAnswer is the roadmap's answer of a Brigade that also names the
+// roadmap items that ended.
+func endedAnswer(roadmap []string, ended ...string) string {
+	return strings.Replace(roadmapAnswer(roadmap...), `"unplaced":[]`, `"unplaced":[],"ended":[`+strings.Join(ended, ",")+`]`, 1)
+}
+
+// under gives the stand-in for brigade its answer on a roadmap item: the
+// work items under it.
+func (w *world) under(number int64, answer string) *world {
+	w.t.Helper()
+	if err := os.WriteFile(filepath.Join(w.home, "board", fmt.Sprintf("show-%d.json", number)), []byte(answer), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	return w
+}
+
+func carriesAnswer(items ...string) string {
+	return `{"ok":true,"protocol_version":"1","result":{"verb":"show","item":{"id":"never read"},"carries":[` + strings.Join(items, ",") + `]}}`
+}
+
+// A roadmap item that ended is not in the roadmap's order. It has its block
+// after the roadmap's own blocks, by number, with its title, its row and
+// the work items under it, also when the listings do not name it.
+func TestRoadmapItemThatEnded(t *testing.T) {
+	w := newWorld(t).withBrigade()
+	w.board(itemsAnswer(open346, `{"id":"w600","number":600,"roadmap":999}`,
+		// A later Brigade could put one that ended in a listing: it is not counted.
+		`{"id":"r999","number":999,"roadmap":344}`),
+		itemsAnswer(`{"id":"w601","number":601,"tags":["brigade"]}`, `{"id":"w602","number":602}`),
+		endedAnswer([]string{usageRI},
+			`{"id":"r1000","number":1000,"title":"Shipped","stands":"done"}`,
+			`{"id":"r999","number":999,"title":"The \"first\"\nrelease","stands":"done"}`,
+			`{"id":"r1001","number":1001,"title":"Nothing under it","stands":"dropped"}`,
+			// In both lists: it has one block, the roadmap's.
+			`{"id":"r344","number":344,"title":"never printed"}`,
+			`{"id":"r0","number":0,"title":"never printed"}`))
+	w.under(999, carriesAnswer(`{"id":"w600","number":600}`))
+	// The listing puts 346 under 344, and the listing holds.
+	w.under(1000, carriesAnswer(`{"id":"w601","number":601,"title":"never printed"}`, `{"id":"w346","number":346}`))
+	w.under(1001, `{"ok":true,"result":{"verb":"show"}}`)
+	w.under(344, carriesAnswer())
+	w.sums("s-1", map[string]*state.Sum{"346": {Seconds: 60}, "600": {Seconds: 120}, "601": {Seconds: 180}, "602": {Seconds: 300}, "1000": {ID: "r1000", Seconds: 240}})
+	want := byRoadmapLine + "\n" + onBoardLine + "\n" +
+		"roadmap 344 \"Usage\": 1 work item, 1 min\n" + counts("1 work item", 1, 0, 0) + "  346: 1 min\n" +
+		"roadmap 999 \"The 'first' release\": 1 work item, 2 min\n" + counts("1 work item", 1, 0, 0) + "  600: 2 min\n" +
+		"roadmap 1000 \"Shipped\": 2 work items, 7 min\n" + counts("1 work item", 0, 1, 0) + "  601: 3 min\n  1000: 4 min\n" +
+		"roadmap 1001 \"Nothing under it\": nothing counted\n" + counts("0 work items", 0, 0, 0) +
+		"under no roadmap item: 1 work item, 5 min\n" + counts("1 work item", 0, 1, 0) + "  602: 5 min\n" +
+		lastLine + "\n"
+	if got := w.ok("report", "--by", "roadmap"); got != want {
+		t.Fatalf("report --by roadmap printed:\n%s\nwant:\n%s", got, want)
+	}
+	// One call more for each ended roadmap item.
+	var asked []string
+	for _, line := range strings.Split(strings.TrimSpace(w.calls()), "\n") {
+		call, _, _ := strings.Cut(line, " | ")
+		asked = append(asked, call)
+	}
+	if got, want := strings.Join(asked, "; "), "work-item list --all --json; work-item list --closed --json; roadmap --json; "+
+		"work-item show 1000 --json; work-item show 999 --json; work-item show 1001 --json; work-item show 344 --json"; got != want {
+		t.Fatalf("the calls to brigade: %s\nwant: %s", got, want)
+	}
+	// By tag the roadmap item of a work item is not asked for.
+	_ = os.Remove(filepath.Join(w.home, "brigade-calls"))
+	want = byTagLine + "\n" + onBoardLine + "\n" +
+		"tag \"brigade\": 2 work items, 4 min\n" + counts("2 work items", 1, 1, 0) + "  346: 1 min\n  601: 3 min\n" +
+		"no tag: 2 work items, 7 min\n" + counts("2 work items", 1, 1, 0) + "  600: 2 min\n  602: 5 min\n" +
+		"roadmap items: 1 work item, 4 min\n  1000: 4 min\n" +
+		lastLine + "\n"
+	if got := w.ok("report", "--by", "tag"); got != want {
+		t.Fatalf("report --by tag printed:\n%s\nwant:\n%s", got, want)
+	}
+	if got := strings.Count(w.calls(), "\n"); got != 3 {
+		t.Fatalf("report --by tag made %d calls to brigade, want 3", got)
+	}
+	// With no answer on one of them there is no board by roadmap item.
+	for name, answer := range map[string]string{"ok false": `{"ok":false,"error":{"code":"config"}}`, "no JSON": "no JSON", "no ok": `{"result":{}}`} {
+		w.under(1001, answer)
+		if code, stdout, stderr := w.tally("report", "--by", "roadmap"); code != 0 || strings.Contains(stdout, "roadmap") || stderr != noBoardLine+"\n" {
+			t.Errorf("%s: exit %d, stderr %q, stdout:\n%s", name, code, stderr, stdout)
+		}
+	}
+	// The first call that does not come back is the last one.
+	wait := brigadeWait
+	defer func() { brigadeWait = wait }()
+	brigadeWait = 300 * time.Millisecond
+	w.under(1000, "HANG\n"+carriesAnswer())
+	_ = os.Remove(filepath.Join(w.home, "brigade-calls"))
+	if _, _, stderr := w.tally("report", "--by", "roadmap"); stderr != noBoardLine+"\n" || strings.Contains(w.calls(), "show 999") {
+		t.Errorf("a call that does not come back: stderr %q, the calls:\n%s", stderr, w.calls())
+	}
+}
+
 // byJSON is the JSON of a report in groups.
 type byJSON struct {
 	By     string                   `json:"by"`

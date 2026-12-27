@@ -65,7 +65,8 @@ type boardWorkItem struct {
 	ID     string   `json:"id"`
 	Tags   []string `json:"tags"`
 	// Roadmap is the number of the roadmap item the work item is under,
-	// and nil when it is under none.
+	// and nil when it is under none. A listing leaves the member out when
+	// that roadmap item is closed: by roadmap item, board fills it in.
 	Roadmap *int64 `json:"roadmap"`
 	// CreatedAt is a time as RFC 3339 text. It is kept as it came, so that
 	// one that is no text does not lose the board.
@@ -121,13 +122,22 @@ type board struct {
 	work []boardWorkItem
 	// roadmap has the roadmap items in the roadmap's order.
 	roadmap []boardRoadmapItem
+	// ended has the roadmap items that ended, which are off the roadmap.
+	ended []boardRoadmapItem
+}
+
+// roadmapItems gives every roadmap item of the board, the ended ones last.
+func (b board) roadmapItems() []boardRoadmapItem {
+	return append(append([]boardRoadmapItem{}, b.roadmap...), b.ended...)
 }
 
 // board asks brigade for the board, one call after the other: the open
-// work items, the closed ones and the roadmap. ok is false when there is
-// no board: no brigade on PATH, a call that does not end in time, or an
-// answer that is not JSON with `"ok": true` and its list.
-func (a app) board() (b board, ok bool) {
+// work items, the closed ones and the roadmap. With underEnded it also asks
+// which work items are under each ended roadmap item, one call for each.
+// ok is false when there is no board: no brigade on PATH, a call that does
+// not end in time, or an answer that is not JSON with `"ok": true` and its
+// list.
+func (a app) board(underEnded bool) (b board, ok bool) {
 	for i, args := range [][]string{{"work-item", "list", "--all", "--json"}, {"work-item", "list", "--closed", "--json"}} {
 		var answer struct {
 			OK     *bool `json:"ok"`
@@ -148,14 +158,54 @@ func (a app) board() (b board, ok bool) {
 		OK     *bool `json:"ok"`
 		Result struct {
 			Roadmap *[]boardRoadmapItem `json:"roadmap"`
+			// Ended is not there when no roadmap item ended.
+			Ended []boardRoadmapItem `json:"ended"`
 		} `json:"result"`
 	}
 	out, found, inTime := a.brigade("roadmap", "--json")
 	if !found || !inTime || json.Unmarshal(out, &answer) != nil || answer.OK == nil || !*answer.OK || answer.Result.Roadmap == nil {
 		return board{}, false
 	}
-	b.roadmap = *answer.Result.Roadmap
+	b.roadmap, b.ended = *answer.Result.Roadmap, answer.Result.Ended
+	if underEnded && !a.nameEnded(b) {
+		return board{}, false
+	}
 	return b, true
+}
+
+// nameEnded gives each work item under a closed roadmap item the number of
+// that roadmap item, which the listings leave out. It is false when a call
+// gives no answer: the work would then stand under no roadmap item, and
+// nothing would say that this is wrong.
+func (a app) nameEnded(b board) bool {
+	under := map[string]int64{}
+	for _, item := range b.ended {
+		if item.Number <= 0 {
+			continue
+		}
+		var answer struct {
+			OK     *bool `json:"ok"`
+			Result struct {
+				// Carries is not there when no work item is under it.
+				Carries []struct {
+					ID string `json:"id"`
+				} `json:"carries"`
+			} `json:"result"`
+		}
+		out, found, inTime := a.brigade("work-item", "show", strconv.FormatInt(item.Number, 10), "--json")
+		if !found || !inTime || json.Unmarshal(out, &answer) != nil || answer.OK == nil || !*answer.OK {
+			return false
+		}
+		for _, work := range answer.Result.Carries {
+			under[work.ID] = item.Number
+		}
+	}
+	for i := range b.work {
+		if number, ok := under[b.work[i].ID]; ok && b.work[i].ID != "" && b.work[i].Roadmap == nil {
+			b.work[i].Roadmap = &number
+		}
+	}
+	return true
 }
 
 // place is where a row is on the board.
@@ -186,7 +236,7 @@ func (b board) places(rows []state.Row) []place {
 			byNumber[number] = p
 		}
 	}
-	for _, item := range b.roadmap {
+	for _, item := range b.roadmapItems() {
 		keep(item.ID, item.Number, place{onBoard: true, roadmapItem: true, roadmap: item.Number})
 	}
 	for _, item := range b.work {
@@ -211,7 +261,7 @@ func (b board) places(rows []state.Row) []place {
 // Brigade puts no roadmap item in a listing.
 func (b board) counted() []boardWorkItem {
 	ids, numbers := map[string]bool{}, map[int64]bool{}
-	for _, item := range b.roadmap {
+	for _, item := range b.roadmapItems() {
 		ids[item.ID], numbers[item.Number] = item.ID != "", item.Number > 0
 	}
 	var work []boardWorkItem
@@ -343,12 +393,12 @@ func (g *group) header() string {
 
 // byRoadmap makes the blocks of the report by roadmap item, in the order
 // they are printed: one for each roadmap item, in the roadmap's order;
-// then, by number, one for each roadmap number that a work item names and
-// the roadmap does not have; then the work items under no roadmap item,
-// and the rows that are not on this board. Each block but the last has the
-// board's counts of the work items under it, and never of the roadmap
-// item itself. A number of the board is over 0: a roadmap item with
-// another number has no block.
+// then, by number, one for each ended roadmap item and for each roadmap
+// number that a work item names and the board does not have; then the work
+// items under no roadmap item, and the rows that are not on this board.
+// Each block but the last has the board's counts of the work items under
+// it, and never of the roadmap item itself. A number of the board is over
+// 0: a roadmap item with another number has no block.
 func byRoadmap(b board, rows []state.Row, names []string, since time.Time) []*group {
 	listed := map[int64]*group{}
 	var groups []*group
@@ -359,6 +409,11 @@ func byRoadmap(b board, rows []state.Row, names []string, since time.Time) []*gr
 		}
 	}
 	notListed := map[int64]*group{}
+	for _, item := range b.ended {
+		if item.Number > 0 && listed[item.Number] == nil && notListed[item.Number] == nil {
+			notListed[item.Number] = newCounted("roadmap", strconv.FormatInt(item.Number, 10), clean(item.Title, maxTitle))
+		}
+	}
 	none, notOnBoard := newCounted("other", keyNone, ""), newGroup("other", keyNotOnBoard, "")
 	under := func(roadmap int64) *group {
 		switch {
@@ -466,7 +521,7 @@ func (a app) reportBy(by string, asJSON bool) int {
 	if by == "model" {
 		return a.reportByModel(rows, asJSON)
 	}
-	b, found := a.board()
+	b, found := a.board(by == "roadmap")
 	if !found {
 		// With no board the command prints the rows of `tally report` and
 		// the last line. It prints nothing of Claude Code's own total.

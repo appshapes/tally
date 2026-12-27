@@ -18,7 +18,14 @@ def brigade(*args):
 
 open_items = brigade("work-item", "list", "--all", "--json")["result"]["items"]
 closed_items = brigade("work-item", "list", "--closed", "--json")["result"]["items"]
-roadmap = brigade("roadmap", "--json")["result"]["roadmap"]
+answer = brigade("roadmap", "--json")["result"]
+roadmap, ended = answer["roadmap"], answer.get("ended", [])
+# The listings do not name a closed roadmap item: its own page says what is under it (ADR 0011).
+for r in ended:
+    under = {c["id"] for c in brigade("work-item", "show", str(r["number"]), "--json")["result"].get("carries", [])}
+    for i in open_items + closed_items:
+        if i["id"] in under:
+            i.setdefault("roadmap", r["number"])
 now = datetime.datetime.now(datetime.timezone.utc)
 since = now - datetime.timedelta(days=30)
 
@@ -55,10 +62,10 @@ try:
     rc, out, err = tally("report", "--by", "roadmap", "--json")
     got = json.loads(out)
     expect = {}
-    for r in roadmap:
+    for r in roadmap + ended:
         n = r["number"]
         expect[("roadmap", str(n))] = count([i for i in open_items if i.get("roadmap") == n], [i for i in closed_items if i.get("roadmap") == n])
-    listed = {r["number"] for r in roadmap}
+    listed = {r["number"] for r in roadmap + ended}
     for n in sorted({i["roadmap"] for i in open_items + closed_items if i.get("roadmap")} - listed):
         expect[("roadmap", str(n))] = count([i for i in open_items if i.get("roadmap") == n], [i for i in closed_items if i.get("roadmap") == n])
     expect[("other", "none")] = count([i for i in open_items if not i.get("roadmap")], [i for i in closed_items if not i.get("roadmap")])
