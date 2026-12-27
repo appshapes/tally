@@ -3006,4 +3006,5 @@ a later step of Tally (step 8); and this session goes on as the reviewing sessio
 No point of this section waits for the owner, and none waits for the reviewing session. **What is still
 the owner's own action**: to make the repository public, and to call the first release. Since 2026-12-27
 both are on the board as work item 660, under roadmap item 657. Work item 661, the check on Linux under
-roadmap item 658, waits for the owner to say which machine it runs on.
+roadmap item 658, waits on nobody: the owner wrote on it that day that which machine it runs on is the call
+of the member it is assigned to.
