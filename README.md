@@ -4,10 +4,10 @@ Time and tokens for each work item, counted from your own coding sessions. Tally
 [Brigade](https://github.com/appshapes/brigade): a team installs it if it wants it, and a team that does not
 install it has none of it.
 
-**Status: the first version is built, not released.** It runs from a checkout of this repository, in Claude
-Code on macOS and Linux (see below); nothing here can be installed yet. [The execution log](.context/plans/tally-execution-log.md)
-says how each step of the plan was built and checked. A release, and every later step, waits for the owner's
-word.
+**Status: released, for Claude Code on macOS and Linux.** [Install](#install) has the two commands, and
+[the changelog](CHANGELOG.md) says what each release holds. [The execution log](.context/plans/tally-execution-log.md)
+says how each step of the plan was built and checked. Each release, and every later step, waits for the
+owner's word.
 
 - What Tally is, and why it is not part of Brigade:
   [the first decision](docs/decisions/0001-keep-time-and-tokens-per-work-item-in-a-plugin-beside-brigade.md).
@@ -17,8 +17,7 @@ word.
 
 ## Install
 
-A member installs Tally from this repository's own marketplace. This holds from the first release on: until
-then nothing here can be installed, and a member uses a checkout (the next section).
+A member installs Tally from this repository's own marketplace.
 
 In a terminal, on macOS or Linux:
 
@@ -45,9 +44,11 @@ Then start a new Claude Code session. A session that runs already does not have 
 - **The first session after an install or an update** fetches the binary at its start, in the background,
   and does not wait for it. It counts from the first prompt that comes when the binary is there: that is its
   first prompt, but for a fetch that is slower than the member.
-- **What it needs.** macOS or Linux, and `curl`, which a plain Linux may not have. Windows has no Tally.
-- **To see that it runs.** In a new session, `tally version` prints `tally` and the version. When Tally does
-  not run, the command prints one line that begins `tally: ` and says why.
+- **What it needs.** macOS or Linux, Claude Code, `curl`, which a plain Linux may not have, and `shasum` or
+  `sha256sum`. Windows has no Tally. Brigade is not needed: without it, a work item is only a number, and a
+  report has no groups by roadmap item or by tag.
+- **To see that it runs.** In a new session, type `! tally version`: it prints `tally` and the version.
+  When Tally does not run, the command prints one line that begins `tally: ` and says why.
 - **When Claude Code asks you to allow a `tally` command**, you can allow them all (`Bash(tally *)`), so
   that no `tally` command waits for you.
 - **To update:** `claude plugin marketplace update tally`, then `claude plugin update tally@tally`, then a
@@ -67,8 +68,7 @@ Three limits that a member meets:
 
 ## Use it from a checkout of this repository
 
-A developer uses Tally from a checkout, in Claude Code on macOS or Linux, with Go on the machine. Until the
-first release, a member does also:
+A developer uses Tally from a checkout, in Claude Code on macOS or Linux, with Go on the machine:
 
 ```sh
 make plugin-dev
@@ -76,9 +76,12 @@ make plugin-dev
 
 This builds `bin/tally`, points the plugin's launcher at it, and starts Claude Code with the plugin of the
 checkout. `make dev-on` does the first two alone, for a session that is started another way, and
-`make dev-off` takes the pointer away again. The session then counts
-its turns by itself, and its model runs the first four of these commands when it takes a work item or
-stops work on one; a member can type each of them too:
+`make dev-off` takes the pointer away again.
+
+## Use it
+
+A session with Tally counts its turns by itself, and its model runs the first four of these commands when it
+takes a work item or stops work on one; a member can type each of them too:
 
 ```text
 tally on 346 349        this session works on 346 and 349 from now on

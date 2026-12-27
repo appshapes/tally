@@ -2734,7 +2734,8 @@ read before public names three in its section 3: `CLAUDE.md`, lines 4 and 5, and
 which say that nothing is released; and one sentence under `## [Unreleased]` in `CHANGELOG.md`, "It runs
 only when a hook runs". A member's command runs Tally also, so the release's section says there that
 nothing of Tally runs by itself. The reviewing session found one more after the report: in that
-section the line "Nothing is released yet. The first release holds:".
+section the line "Nothing is released yet. The first release holds:". The owner's word came on 2026-12-27
+(section 8, its last paragraph).
 
 ### Step 14. The repository knows the board's project (work item 659)
 
@@ -3009,8 +3010,8 @@ a later step of Tally (step 8); and this session goes on as the reviewing sessio
       sentence that gives way, "Closing a work item is the owner's", is of the conventions rule file and
       no rule of `invariants.md`.
 
-No point of this section waits for the owner, and none waits for the reviewing session. **What is still
-the owner's own action**: to make the repository public, and to call the first release. Since 2026-12-27
-both are on the board as work item 660, under roadmap item 657. Work item 661, the check on Linux under
-roadmap item 658, waits on nobody: the owner wrote on it that day that which machine it runs on is the call
-of the member it is assigned to.
+No point of this section waits for the owner, and none waits for the reviewing session. The first release is
+work item 660, under roadmap item 657. The repository is public, as the owner told Frank on 2026-12-27. The
+owner's word came that day: Frank calls the first release, with the version 0.1.0 (decision 2d05bad7 on work
+item 660). To call each later release is the owner's. Work item 661, the check on Linux under roadmap item
+658, is in Done since that day (row T-81 of the execution log).
