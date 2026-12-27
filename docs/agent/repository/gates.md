@@ -86,16 +86,18 @@
     holds the roadmap item open. The board would close it all the same and say nothing. Before the close,
     read when the roadmap item says it is reached against the work items under it:
     [conventions.md](conventions.md) says what follows when a part of it has no work item.
-  - *The board's questions.* These commands usually print several questions about requirements. They are
-    the owner's ([conventions.md](conventions.md), "The project Tally"), and in a release they go in one
-    message after the last close. The commands that write an answer down are
+  - *The board's questions.* These commands usually print several questions about requirements. The close of a
+    roadmap item asks about every requirement that it serves. A command prints only its first eight
+    questions: `brigade project show Tally` has them all, with the words `in doubt since` or `nobody has said
+    whether it holds`. They are the owner's ([conventions.md](conventions.md), "The project Tally"), and in a
+    release they go in one message after the last close. The commands that write an answer down are
     `brigade requirement mark Tally <label> <answer>` for a `to say:` or an `in doubt:`, and
     `brigade release confirm Tally <v> <label>` for a yes to what was said ahead of the release.
   - *A release that is not out.* A release whose `release.yml` failed is not published: nothing of it is
     written on the board. One that was forgotten is written later, with its day:
     `brigade release publish Tally <v> --published <YYYY-MM-DD>`.
-  - *Never run this step to try it.* Tally's first release is its first real run: correct this bullet where
-    that run shows it wrong.
+  - *Never run this step to try it.* Its first real run was for the release 0.1.0, on 2026-12-27, and each
+    command of the block above did what this bullet says. Where a later run shows it wrong, correct it.
 - **The marketplace file**, `.claude-plugin/marketplace.json`, names the commit of the last release: a
   member's install takes the plugin's files from that commit (ADR 0007). Never write it by hand: only the
   release's last step writes it, with `scripts/marketplace.sh`. `make checksums-check` holds it to that
