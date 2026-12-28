@@ -340,9 +340,9 @@ func (d Dir) All() (sessions []*Session, leftOut []string, err error) {
 	return sessions, leftOut, nil
 }
 
-// readSession reads one session file: a regular file, no symlink, of at
-// most MaxFileBytes, that holds a session of this version.
-func readSession(path string) (*Session, error) {
+// readPrivate reads one of Tally's files: a regular file, no symlink, of at
+// most MaxFileBytes.
+func readPrivate(path string) ([]byte, error) {
 	// O_NOFOLLOW refuses a symlink in the file's place. O_NONBLOCK makes
 	// the open of a FIFO return at once.
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
@@ -371,6 +371,16 @@ func readSession(path string) (*Session, error) {
 	}
 	if len(data) > MaxFileBytes {
 		return nil, ErrNotASession
+	}
+	return data, nil
+}
+
+// readSession reads one session file: a file of readPrivate that holds a
+// session of this version.
+func readSession(path string) (*Session, error) {
+	data, err := readPrivate(path)
+	if err != nil {
+		return nil, err
 	}
 	var s Session
 	if err := json.Unmarshal(data, &s); err != nil || s.V != Version || s.SessionID == "" {

@@ -14,10 +14,15 @@ A section opens with who must act: what each of the three has to do when the rel
 This release adds a usage page:
 
 - **`tally report --page` writes a page for the browser and prints its path.** The page shows this machine's
-  tokens, a table by model, Claude Code's own cost, and the tokens of the last 24 hours and of the last 30 days.
+  tokens, a table by model, Claude Code's own cost, how much of the subscription's limits is used, and the tokens
+  of the last 24 hours and of the last 30 days.
 - **Tally now keeps the tokens of each session by clock hour, and the cost that Claude Code states for the
   session.** Both stay on the member's machine. They begin with this release: the page says how many tokens are in
   no hour, and how many sessions have no cost.
+- **Tally now keeps the newest value of two limits of a member's Claude Code subscription**: the one of five hours and
+  the one of the week. Claude Code hands them to a hooks module, a small JavaScript file in the plugin, and Tally
+  keeps them on the member's machine. An older Claude Code may not run the module: Tally then has no
+  limits, and counts as before. In our tests, which were not signed in, 2.1.250 did not run it and 2.1.286 did.
 
 It also corrects `tally report --by roadmap` for finished roadmap items:
 

@@ -1,5 +1,6 @@
 {
-  "description": "Tally reads at each of these five events, and at no other time. No hook is async.",
+  "description": "Tally reads at each of these five events, and at no other time. No hook is async. The module hands a limit of the member's subscription to Tally when Claude Code reports that it changed.",
+  "modules": ["./limits.js"],
   "hooks": {
     "SessionStart":     [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/tally", "args": ["hook", "SessionStart"], "timeout": 10}]}],
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/bin/tally", "args": ["hook", "UserPromptSubmit"], "timeout": 10}]}],

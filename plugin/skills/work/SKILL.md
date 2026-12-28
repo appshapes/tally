@@ -63,7 +63,7 @@ what is on, run `tally`.
 - `tally` prints what this session is on, and the time and the tokens it has added to each work item.
 - `tally report` prints every work item this machine has added to. `tally report <number>` prints that one's lines.
 - `tally report --page` writes a usage page for the browser and prints its path: tokens by model, by hour and by
-  day, and Claude Code's own cost. Give the user the path.
+  day, Claude Code's own cost, and how much of the subscription's limits is used. Give the user the path.
 
 Show the user the output as it is. The counts are what the session's records show; the calls Claude Code makes
 for itself are not in them. The last line of `tally`, of `tally report` and of the page says so.

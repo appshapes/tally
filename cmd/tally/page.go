@@ -1,17 +1,19 @@
 package main
 
 // `tally report --page`: the usage page, one HTML file in Tally's directory.
-// It has the numbers of `tally report`, Claude Code's own cost, and the
-// tokens by hour and by day. It has no script and loads nothing.
+// It has the numbers of `tally report`, Claude Code's own cost, the limits
+// of the member's subscription, and the tokens by hour and by day. It has no
+// script and loads nothing.
 //
-// The plan (.context/plans/tally-plan.md, section 4, point 48) has the
-// rules, and docs/decisions/0013 has why.
+// The plan (.context/plans/tally-plan.md, section 4, points 48 and 49) has
+// the rules, and docs/decisions/0013 and 0014 have why.
 
 import (
 	"bytes"
 	_ "embed"
 	"fmt"
 	"html/template"
+	"strconv"
 	"time"
 
 	"github.com/appshapes/tally/internal/reader"
@@ -41,6 +43,7 @@ type pageData struct {
 	Cost        string
 	WithCost    string
 	WithoutCost string
+	Limits      []pageLimit
 	Hours, Days pageLines
 	// NoHour is how many tokens of the totals are in no hour.
 	NoHour   int64
@@ -52,6 +55,13 @@ type pageModel struct {
 	Calls  int64
 	Tokens reader.Total
 	Share  string
+}
+
+// pageLimit is one limit of the member's subscription. Used is empty when
+// the limit has started again since it was read.
+type pageLimit struct {
+	Name, Used, Resets, Read string
+	Bar                      float64
 }
 
 // pageLines is a table with one line for each hour or for each day.
@@ -88,12 +98,12 @@ func (a app) page() int {
 	if !ok {
 		return code
 	}
-	var page bytes.Buffer
-	if err := pageTemplate.Execute(&page, newPage(sessions, a.now())); err != nil {
-		return a.fail(err)
-	}
 	dir, err := state.In(a.env("HOME"))
 	if err != nil {
+		return a.fail(err)
+	}
+	var page bytes.Buffer
+	if err := pageTemplate.Execute(&page, newPage(sessions, dir.Limits(), a.now())); err != nil {
 		return a.fail(err)
 	}
 	path, err := dir.WritePage(page.Bytes())
@@ -104,10 +114,24 @@ func (a app) page() int {
 	return exitOK
 }
 
-// newPage works out the page from the session files. Hours and days are of
-// the time zone of now.
-func newPage(sessions []*state.Session, now time.Time) pageData {
-	p := pageData{Made: now.Format("2006-01-02 15:04 MST"), LastLine: lastLine}
+// newPage works out the page from the session files and the kept limits.
+// Hours, days and times are of the time zone of now.
+func newPage(sessions []*state.Session, limits map[string]state.Limit, now time.Time) pageData {
+	const minute = "2006-01-02 15:04 MST"
+	p := pageData{Made: now.Format(minute), LastLine: lastLine}
+
+	// The names are those of Claude Code's own /usage screen.
+	for _, kind := range [][2]string{{state.FiveHours, "Current session (5 hours)"}, {state.Week, "Current week (all models)"}} {
+		l, ok := limits[kind[0]]
+		if !ok {
+			continue
+		}
+		line := pageLimit{Name: kind[1], Resets: l.ResetsAt.In(now.Location()).Format(minute), Read: l.ReadAt.In(now.Location()).Format(minute)}
+		if now.Before(l.ResetsAt) {
+			line.Used, line.Bar = strconv.FormatFloat(l.PercentUsed, 'f', -1, 64)+"%", l.PercentUsed
+		}
+		p.Limits = append(p.Limits, line)
+	}
 
 	counts := modelsOf(state.Rows(sessions))
 	models := make([]string, 0, len(counts))
@@ -152,7 +176,7 @@ func newPage(sessions []*state.Session, now time.Time) pageData {
 	p.Hours = pageLines{ID: "hours", Unit: "hour from"}
 	for i := range pageHours {
 		at := now.UTC().Truncate(time.Hour).Add(-time.Duration(i) * time.Hour)
-		p.Hours.add(at.In(now.Location()).Format("2006-01-02 15:04 MST"), byHour[at.Format(reader.HourLayout)])
+		p.Hours.add(at.In(now.Location()).Format(minute), byHour[at.Format(reader.HourLayout)])
 	}
 	p.Days = pageLines{ID: "days", Unit: "day"}
 	for i := range pageDays {

@@ -21,6 +21,7 @@ th.bar { text-align: left; }
 .bar { width: 35%; min-width: 6rem; }
 svg { display: block; width: 100%; height: .7rem; }
 rect { fill: #257de0; }
+rect.all { fill: #e4e4e4; }
 </style>
 </head>
 <body>
@@ -47,6 +48,17 @@ rect { fill: #257de0; }
 <p>The figure is Claude Code's and not Tally's. It is for whole sessions and for no work item. It includes calls that Tally does not count.</p>
 {{else}}<p>No session has a cost. Claude Code states one when a session ends.</p>
 {{end}}
+<h2>The limits of the subscription</h2>
+{{if .Limits}}<div class="scroll"><table id="limits">
+<thead><tr><th scope="col">limit</th><th scope="col">used</th><th class="bar"></th><th scope="col">starts again</th><th scope="col">read</th></tr></thead>
+<tbody>{{range .Limits}}
+<tr><th scope="row">{{.Name}}</th><td>{{.Used}}</td><td class="bar">{{if .Used}}<svg viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="{{.Used}}"><rect class="all" width="100" height="10"/><rect width="{{.Bar}}" height="10"/></svg>{{else}}has started again since it was read{{end}}</td><td>{{.Resets}}</td><td>{{.Read}}</td></tr>{{end}}
+</tbody>
+</table></div>
+<p>The figures are Claude Code's and not Tally's, each for the account of the session that reported it last.</p>
+{{else}}<p>No limit was reported yet. One comes after a turn of a session that is signed in to a subscription, on a Claude Code that loads hooks modules.</p>
+{{end}}<p>Claude Code gives a plugin neither the week for one model nor the monthly spend: its /usage screen shows them. The limits of other harnesses are not here, because Tally does not count them.</p>
+
 <h2>The last 24 hours</h2>
 {{template "lines" .Hours}}
 

@@ -26,3 +26,4 @@ next number and listed below, in the same change as the code, the rule or the pa
 - [0011. Read the ended roadmap items too for a report in groups](0011-read-the-ended-roadmap-items-for-a-report-in-groups.md)
 - [0012. Keep the next release on the board, and put finished work into it](0012-keep-the-next-release-on-the-board.md)
 - [0013. Write a usage page, with tokens by hour and Claude Code's own cost](0013-write-a-usage-page-with-tokens-by-hour-and-claude-codes-own-cost.md)
+- [0014. Read the subscription's limits through a hooks module, and show them on the usage page](0014-read-the-subscriptions-limits-through-a-hooks-module.md)

@@ -416,12 +416,16 @@ func TestPluginFiles(t *testing.T) {
 		Async   bool     `json:"async"`
 	}
 	var file struct {
-		Hooks map[string][]struct {
+		Modules []string `json:"modules"`
+		Hooks   map[string][]struct {
 			Hooks []hook `json:"hooks"`
 		} `json:"hooks"`
 	}
 	if err := json.Unmarshal(data, &file); err != nil {
 		t.Fatalf("hooks.json is no JSON of the expected shape: %v", err)
+	}
+	if len(file.Modules) != 1 || file.Modules[0] != "./limits.js" {
+		t.Fatalf("the modules: %q, want the one of the limits", file.Modules)
 	}
 	events := []string{eventSessionStart, eventUserPromptSubmit, eventStop, eventSubagentStop, eventSessionEnd}
 	if len(file.Hooks) != len(events) {

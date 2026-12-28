@@ -839,7 +839,7 @@ func TestLauncherRefusesAFileThatDoesNotMatch(t *testing.T) {
 func TestHookOnAColdCacheNeverWaits(t *testing.T) {
 	startLine := theStartLine(t)
 	l := newLauncher(t, "1.2.3")
-	for _, hook := range []string{"UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd"} {
+	for _, hook := range []string{"UserPromptSubmit", "Stop", "SubagentStop", "SessionEnd", "Limits"} {
 		if got := l.run("{}", "hook", hook); got.code != 0 || got.stdout != "" || got.stderr != "" || l.curlCalls() != nil {
 			t.Fatalf("hook %s on a cold cache: %+v, the calls to curl %q", hook, got, l.curlCalls())
 		}

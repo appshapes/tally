@@ -1152,6 +1152,55 @@ Settled on 2026-12-28 for step 16, with Frank's rulings of that day on work item
     - **Not in it**: a cost for each model, a table of work items, hours by model, an option for the number of
       days, and a browser that the command opens. Each needs the owner's word.
 
+49. **The subscription limits on the usage page.** A member's subscription to Claude Code has a limit for five
+    hours and one for a week. The page of point 48 shows how much of each is used. Only Tally changes.
+    Experiment E6 has what was measured.
+    - **The source** is a hooks module, a JavaScript file of the plugin that Claude Code calls at an event of its
+      own: `plugin/hooks/limits.js`, which `hooks.json` names under `modules`. It hears one event,
+      `session.measure`, which Claude Code raises after a turn and when a limit moves by a whole point.
+    - **What the module does.** It takes the entries of the event's `rateLimits` whose percentage or reset time is
+      another than at the event before. When there is one or more, it starts the plugin's own launcher, by its
+      whole path `${$.plugin.root}/bin/tally`, with the arguments `hook Limits`, those entries as JSON on stdin and
+      ten seconds of time. It hands on nothing else of the event, and it passes the event on as it came. It keeps
+      the last list in its memory and nothing else, writes no file, has no timer and draws nothing. When the call
+      fails, the turn goes on.
+    - **Why only the changed entries.** An event comes for other reasons too, also when one limit leaves the list.
+      It then has the other figures of the session's last answer, and those can be older than what another session
+      has reported since.
+    - **What the program keeps.** One file `limits.json` in Tally's directory, written as a session's file is:
+      `{"v": 1, "limits": {"five_hour": {"percent_used": 42, "resets_at": "...", "read_at": "..."}, "seven_day":
+      {...}}}`. `read_at` is the time of the call, by Tally's clock. A limit of the input replaces the kept one of
+      its kind. A kept limit that the input does not have stays, with its own `read_at`. There is no earlier
+      value, no session and no account in the file.
+    - **What is taken.** The input is a list, with the cap of a hook's input. An entry counts when its `kind` is
+      `five_hour` or `seven_day`, its `percentUsed` is a number from 0 to 100, and its `resetsAt` is a time. With
+      no reset time nobody could say when the figure is out of date. Every other entry is passed over:
+      `spend_limit` too, which a gateway estimates. With no entry that counts, nothing is written.
+    - **A file that is no limits file** (another `v`, another shape, over its cap), or that cannot be read, counts as no file: the page shows
+      no limit, and the next report writes it new. It holds no sums, so nothing is lost.
+    - **On the page**, after Claude Code's own cost, in a block of its own with a table: the limit's name (as on
+      Claude Code's `/usage` screen: "Current session (5 hours)", "Current week (all models)"), the percentage
+      used with a bar, when the limit starts again, and when it was read. Times are the machine's, with the zone.
+      The block says that the figures are Claude Code's, each for the account of the session that reported it last.
+    - **A limit whose `resets_at` is past** shows no percentage and no bar. Its line says that the limit has
+      started again since it was read.
+    - **What the page says is missing**: the week for one model and the monthly spend, which Claude Code gives to
+      no plugin and shows on its `/usage` screen; and the limits of other harnesses, which Tally does not count.
+      With no kept limit the block says when limits come: after a turn of a session that is signed in to a
+      subscription, on a Claude Code that loads hooks modules.
+    - **An older Claude Code**, or one in which the vendor has turned modules off, passes over `modules`. The five
+      hooks go on, and there are no limits (E6).
+    - **What stays as it is, byte for byte**: what `tally`, `tally report`, each `--by` and each `--json` print.
+      `tally report --page` calls no harness for the limits: it shows what is kept.
+    - **Limits of this design.** A report that does not arrive (a cold cache, a lock that is held, a start that
+      fails) is not repeated: the limit is written when it changes next, or when another session reports it.
+      A module that Claude Code loads again has forgotten its last list, so it can hand on an older figure one time.
+      With two accounts on one machine, the last one that reported a limit is shown.
+      The interface of a hooks module is not in the pages of Claude Code's documentation that were read, so it can
+      change with a release: then no limits come, and the counting is as before.
+    - **Not in it**: a history, a warning near a limit, the lines in `tally report`, the limits of Codex CLI (its
+      session file has the week: E6), and anything drawn in the terminal. Each needs the owner's word.
+
 ### The commands
 
 - `tally on <number>...`: adds each number to `on`. If `brigade` is on PATH, it first runs
@@ -2989,6 +3038,78 @@ a rule needs other words than those above; or anything asks for a change in Brig
 **Built on 2026-12-28** by Frank's session `frank-tally-worker`. The live checks are
 `scripts/experiments/step-16-live-checks/live.py`, and what they measured of the cost is in ADR 0013.
 
+### Step 17. The subscription limits on the usage page (work item 546)
+
+Frank's word of 2026-12-28 (section 8, point 16). The build starts after Frank has read this text, point 49 and
+the words below.
+
+**Do**
+
+1. `plugin/hooks/limits.js` and its name under `modules` in `plugin/hooks/hooks.json`. The `description` in that
+   file says that Tally reads at the five events, and that the module hands on the limits when they change.
+2. `internal/state`: the limits file, with the code that locks and writes a session's file.
+3. `cmd/tally`: `hook Limits`, which reads its own input before the code that wants a session's id and transcript,
+   and the block on the page. The launcher does not change: on a cold cache it answers
+   this hook with nothing, as every hook but the start's.
+4. `docs/agent/repository/invariants.md`, with these words, and no other change:
+   - In "A team that does not install it incurs nothing", the last sentence ends "but for that one fetch, and for
+     the hand-over of a limit of the member's subscription that changed." in place of "but for that one fetch."
+   - In "It keeps numbers that are added to", after the sentence on clock hours: "Of the limits of the member's
+     subscription it keeps the newest value of each, with when it was read and when the limit starts again, and
+     no earlier value."
+   - In "It reads at the end of a turn", after "never on a clock.": "The subscription's limits come when Claude
+     Code reports that they changed."
+   - In "What it reads", before "Never a harness's auth file": "And the limits of the member's subscription:
+     Claude Code hands an event to Tally's hooks module, and Tally takes nothing else from it. It keeps the limit
+     of five hours and the one of the week."
+   - In "Never spawn with a shell", at its end: "One exception: Tally's hooks module starts Tally's own launcher,
+     and nothing else, with an argument array and Claude Code's whole environment, because Claude Code lets a
+     module add a variable and not leave one out."
+   - In the sentence at the top that names the words of ADRs: "and the sentences on the subscription's limits are of
+     ADR 0014", as a link. The "and" before "the sentence on clock hours" goes.
+5. ADR 0014, for point 49, with its line in the index.
+6. The README, the changelog and the plugin's skill: what the page shows, whose figures they are, which are
+   missing, and that an older Claude Code gives none.
+7. The project's page on the board. Before the build, Frank is asked for a new requirement for the limits, for new
+   words where R21, R24, R27 and the opening text no longer fit, and for the entry of "out of scope" that names
+   work item 546 as not built. The answer is written on the board when the work lands.
+
+**Done when**, each held by a test that fails without it, but for the line on what stays as it is:
+
+- `hook Limits` with the two limits writes `limits.json` with mode 0600, each with its `read_at`. A second call
+  with one limit replaces that one and leaves the other as it was.
+- Beside a good entry, these are passed over, and only the good one is written: another kind, a percentage below 0,
+  above 100 or that is no number, and a `resetsAt` that is no time or is not there. An input that is no list, or that
+  is over the cap, changes nothing and gives one line on stderr. Each exits 0 with nothing on stdout.
+- Two calls at once, one for each limit, leave both in the file.
+- A file that is no limits file gives a page with no limit, and the next `hook Limits` writes it new.
+- On a cold cache the launcher answers `hook Limits` with exit 0 and no output, and starts no download.
+- The page has each kept limit with its percentage, its bar, its reset time and its reading time. A limit whose
+  reset time is past shows no percentage. With no file the page says when limits come. In each case it names the
+  limits that are missing.
+- `hooks.json` names the five hooks as before and the one module. The module hears `session.measure` alone, calls
+  `$.process.run` alone, and names no other program than `${$.plugin.root}/bin/tally`.
+- The module, run on a stand-in of Claude Code's interface, hands on an entry that is new or changed, and only that
+  one. It starts nothing when nothing changed, when there is no limit, and when one limit left the list. It passes the
+  event on in each case, also when the start fails. The test needs `node`. With none on the PATH it is skipped, but in
+  CI (`CI` is set) it fails.
+- What the other commands print is as before, byte for byte.
+- **Live**, on the built binary, by a script in `scripts/experiments/`: after one turn in a terminal and after one
+  headless turn, `limits.json` has the two limits. Their percentages and reset times are those that a status line
+  of the same terminal session was given, and the page shows them. The reset times and the percentages are also
+  held against the `/usage` screen, where the five hours may differ by one point or two: E6 says why.
+- Every live check runs with none of the outer session's `CLAUDE*` variables but `CLAUDE_CONFIG_DIR`: one of them,
+  `CLAUDE_CODE_ENABLE_FUNCTION_HOOKS`, can turn modules on.
+- **Live**, once by hand: the plugin installed from a marketplace, and not given with `--plugin-dir`, has its module
+  loaded; and with Claude Code 2.1.200 the five hooks run and no limit comes.
+- The page is looked at in a browser. `make check` passes.
+
+**Stop and ask if** the module needs more of Claude Code than the event and the one call; an installed plugin's
+module needs a yes of the member; a rule needs other words than those above; or anything asks for a change in Brigade.
+
+**Built on 2026-12-28** by Frank's session `frank-tally-worker`, after Frank's word (section 8, point 16). The live
+checks are `scripts/experiments/step-17-live-checks/live.py`. What was checked by hand is in ADR 0014.
+
 ## 6. What to carry over from Brigade's removed build
 
 The build is in `appshapes/brigade` at commit 57b659c8. Read a file with `git show 57b659c8:<path>` in a
@@ -3069,9 +3190,14 @@ have no word.
     2026-12-28 (section 8, point 15): a local HTML file with the token totals, the models, Claude Code's own
     cost, and the tokens by hour and by day.
 
+17. **The subscription limits on the usage page** (work item 546, point 49; Step 17 of section 5): the five hours
+    and the week, from Claude Code. Frank's word is in section 8, point 16. The limits of Codex CLI come with step 7
+    of this section at the earliest: its session file has them (E6).
+
 ## 8. The owner's to decide
 
-**Ruled on 2026-11-28, points 9 to 11 on 2026-11-30, points 12 to 14 on 2026-12-27, and point 15 on 2026-12-28.** Each of the
+**Ruled on 2026-11-28, points 9 to 11 on 2026-11-30, points 12 to 14 on 2026-12-27, and points 15 and 16 on
+2026-12-28.** Each of the
 points 0 to 7 was put to the owner by itself, in the conversation of his session
 `reviewer-session-usage-rjae`; the points 8 to 11
 say where their answers were given. The question and the option he
@@ -3249,6 +3375,17 @@ a later step of Tally (step 8); and this session goes on as the reviewing sessio
       quotes. A cost that Claude Code marks with `hasUnknownModelCost` is left out: "Leave the cost out
       (Recommended)". And the project's page on the board gets three changes when the work lands: "Yes, all
       three (Recommended)" (decision 20efe7be, which has them and what was not chosen).
+
+16. **The member's subscription limits** (2026-12-28, work item 546): Frank's word, in the question dialog of Frank's
+    session `frank-tally-worker`, after the experiment page E6:
+    - "Yes, add the module (Recommended)": Tally may read the limits of five hours and of the week through a hooks
+      module of its plugin (decision fcd677a2). Not chosen: a Tally command in each member's own status line, and no
+      limits at all.
+    - "Yes, newest with its time (Recommended)" (decision 5efd2657). Not chosen: a history.
+    - "Usage page only (Recommended)" (decision e40d32c7). Not chosen: also lines in `tally report`.
+    - After Frank had the step and the words for `invariants.md`: "Yes, build it (Recommended)" (decision bc16703f).
+      And the project's page on the board changes when the work lands: "Yes, all of them (Recommended)" (decision
+      33890613, which has them).
 
 No point of this section waits for the owner, and none waits for the reviewing session. The first release is
 work item 660, under roadmap item 657. The repository is public, as Rjae told Frank on 2026-12-27. Rjae's

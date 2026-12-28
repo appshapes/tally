@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/appshapes/tally/internal/state"
@@ -30,6 +31,9 @@ const (
 	eventStop             = "Stop"
 	eventSubagentStop     = "SubagentStop"
 	eventSessionEnd       = "SessionEnd"
+	// eventLimits is no event of Claude Code's: the plugin's hooks module
+	// hands on the limits of the member's subscription with it.
+	eventLimits = "Limits"
 )
 
 // hookInput is what a hook reads of its input. The decoder passes over
@@ -139,7 +143,7 @@ func (a app) sayStartLine(on []state.WorkItem) {
 // on after it.
 func (a app) runHook(event string) (on []state.WorkItem, err error) {
 	switch event {
-	case eventSessionStart, eventUserPromptSubmit, eventStop, eventSubagentStop, eventSessionEnd:
+	case eventSessionStart, eventUserPromptSubmit, eventStop, eventSubagentStop, eventSessionEnd, eventLimits:
 	default:
 		return nil, errors.New("it is none of the five events")
 	}
@@ -149,6 +153,9 @@ func (a app) runHook(event string) (on []state.WorkItem, err error) {
 	}
 	if len(data) > maxHookInputBytes {
 		return nil, errors.New("the input is over its cap")
+	}
+	if event == eventLimits {
+		return nil, a.takeLimits(data)
 	}
 	var in hookInput
 	if err := json.Unmarshal(data, &in, lenientInput); err != nil {
@@ -214,4 +221,36 @@ func (a app) runHook(event string) (on []state.WorkItem, err error) {
 		return nil, err
 	}
 	return on, nil
+}
+
+// takeLimits keeps the limits that the hooks module handed on: a list of
+// Claude Code's own entries. An entry that Tally does not know is passed
+// over.
+func (a app) takeLimits(data []byte) error {
+	var entries []jsontext.Value
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return errors.New("the input is no list")
+	}
+	limits := map[string]state.Limit{}
+	for _, entry := range entries {
+		var in struct {
+			Kind        string    `json:"kind"`
+			PercentUsed *float64  `json:"percentUsed"`
+			ResetsAt    time.Time `json:"resetsAt"`
+		}
+		if json.Unmarshal(entry, &in) != nil || in.PercentUsed == nil || in.Kind != state.FiveHours && in.Kind != state.Week {
+			continue
+		}
+		if l := (state.Limit{PercentUsed: *in.PercentUsed, ResetsAt: in.ResetsAt, ReadAt: a.now().UTC()}); l.Valid() {
+			limits[in.Kind] = l
+		}
+	}
+	if len(limits) == 0 {
+		return nil
+	}
+	dir, err := state.In(a.env("HOME"))
+	if err != nil {
+		return err
+	}
+	return dir.SetLimits(limits)
 }

@@ -108,10 +108,18 @@ record that it writes at a session's end, and not Tally's. A session has no tota
 it ended with no record, or when Tally did not count it from its start.
 
 `tally report --page` writes one HTML file, `~/.local/state/tally/report.html`. Open it in a browser. It shows
-your machine's tokens, a table by model, Claude Code's own cost, and the tokens of the last 24 hours and of the
-last 30 days. It has the numbers of the moment when the command ran, and it loads nothing from the network. The
-cost is the figure that Claude Code states for whole sessions. Tally works out no cost. Tokens that were counted
-before Tally kept hours are in the totals and in no hour, and the page says how many they are.
+your machine's tokens, a table by model, Claude Code's own cost, how much of your subscription's limits is used,
+and the tokens of the last 24 hours and of the last 30 days. It has the numbers of the moment when the command
+ran, and it loads nothing from the network. The cost is the figure that Claude Code states for whole sessions.
+Tally works out no cost. Tokens that were counted before Tally kept hours are in the totals and in no hour, and
+the page says how many they are.
+
+The page shows two limits of your Claude Code subscription: the one of five hours and the one of the week. The
+percentages are Claude Code's own, from the last time that one of your sessions reported a change, and the page
+says when that was. When a limit has started again since, the page says so and shows no percentage. The week for one
+model and the monthly spend are not there, because Claude Code does not give them to a plugin: type `/usage` in a
+session to see them. An older Claude Code may not run the part of the
+plugin that gets them. In our tests, which were not signed in, 2.1.250 did not run it and 2.1.286 did.
 
 When Claude Code asks you to allow a `tally` command, you can allow them all (`Bash(tally *)`), so that no
 `tally` command waits for you. What Tally counts stays on your machine, in `~/.local/state/tally/`.
