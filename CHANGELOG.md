@@ -11,7 +11,15 @@ A section opens with who must act: what each of the three has to do when the rel
 - **Team Admin:** nothing.
 - **Project Owner:** nothing.
 
-This release corrects `tally report --by roadmap` for finished roadmap items:
+This release adds a usage page:
+
+- **`tally report --page` writes a page for the browser and prints its path.** The page shows this machine's
+  tokens, a table by model, Claude Code's own cost, and the tokens of the last 24 hours and of the last 30 days.
+- **Tally now keeps the tokens of each session by clock hour, and the cost that Claude Code states for the
+  session.** Both stay on the member's machine. They begin with this release: the page says how many tokens are in
+  no hour, and how many sessions have no cost.
+
+It also corrects `tally report --by roadmap` for finished roadmap items:
 
 - **A finished roadmap item has its block, with its title, its time and its work items.** Until now the block
   had no title. When the roadmap item was closed, there was no block, and the time on its work items stood in

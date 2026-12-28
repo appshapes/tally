@@ -132,8 +132,9 @@ func TestFileFromTheStart(t *testing.T) {
 }
 
 // The reading of SessionEnd, in a file from the start, with a record on
-// the transcript's last line: the file has the four counts of each model,
-// and no cost and no duration anywhere. cacheCreationInputTokens alone is
+// the transcript's last line: the file has the four counts of each model
+// and the cost of the whole session, and no cost of a model and no duration
+// anywhere. cacheCreationInputTokens alone is
 // the cache write.
 func TestSessionEndKeepsTheTotal(t *testing.T) {
 	w, transcript, in := started(t)
@@ -148,10 +149,10 @@ func TestSessionEndKeepsTheTotal(t *testing.T) {
 		t.Fatalf("the file keeps %+v, want %+v", got, want)
 	}
 	file := w.file()
-	if part := `"claude_code":{"models":{"` + fable + `":{"input":24,"output":1082,"cache_read":483229,"cache_write":14469},"` + haiku + `":{"input":1170,"output":14,"cache_read":0,"cache_write":0}}}`; !strings.Contains(file, part) {
+	if part := `"claude_code":{"models":{"` + fable + `":{"input":24,"output":1082,"cache_read":483229,"cache_write":14469},"` + haiku + `":{"input":1170,"output":14,"cache_read":0,"cache_write":0}},"cost_usd":0.5}`; !strings.Contains(file, part) {
 		t.Fatalf("the file has no %s:\n%s", part, file)
 	}
-	for _, word := range []string{"cost", "Cost", "uration", "phemeral", "thinking", "Lines", "startTime"} {
+	for _, word := range []string{"costUSD", "Cost", "uration", "phemeral", "thinking", "Lines", "startTime"} {
 		if strings.Contains(strings.Replace(file, `"claude_code"`, "", 1), word) {
 			t.Errorf("the file holds %q:\n%s", word, file)
 		}

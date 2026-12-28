@@ -1,6 +1,6 @@
 # 0006. Keep Claude Code's own total for a session, and show it beside the counts
 
-- **Status:** Accepted
+- **Status:** Accepted; superseded in part by 0013
 - **Date:** 2026-11-28
 - **Supersedes:** none
 - **Corrected:** 2026-11-28: the line above said "none", and that was wrong. This record supersedes ADR 0004

@@ -89,6 +89,7 @@ tally off 346           it no longer works on 346
 tally                   what this session works on, and what it has added to each
 tally report            every work item this machine has added to: time and tokens
 tally report --by tag   the same in groups: `--by roadmap`, `--by tag` (both with the board's counts) or `--by model`
+tally report --page     writes a page for the browser and prints its path
 ```
 
 The groups by roadmap item and by tag come from the board of the session's team, which Brigade gives: so
@@ -105,6 +106,12 @@ tokens are your machine's, and Tally never adds the two kinds of number together
 transcripts, and the difference between the two. The numbers of that total are Claude Code's own, from the
 record that it writes at a session's end, and not Tally's. A session has no total when it still runs, when
 it ended with no record, or when Tally did not count it from its start.
+
+`tally report --page` writes one HTML file, `~/.local/state/tally/report.html`. Open it in a browser. It shows
+your machine's tokens, a table by model, Claude Code's own cost, and the tokens of the last 24 hours and of the
+last 30 days. It has the numbers of the moment when the command ran, and it loads nothing from the network. The
+cost is the figure that Claude Code states for whole sessions. Tally works out no cost. Tokens that were counted
+before Tally kept hours are in the totals and in no hour, and the page says how many they are.
 
 When Claude Code asks you to allow a `tally` command, you can allow them all (`Bash(tally *)`), so that no
 `tally` command waits for you. What Tally counts stays on your machine, in `~/.local/state/tally/`.

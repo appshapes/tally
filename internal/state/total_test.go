@@ -103,8 +103,8 @@ func TestWhenTheKeptTotalGoes(t *testing.T) {
 }
 
 // Through the files: the reading of a session's transcript with a record
-// on its last line keeps the four counts, and the file holds nothing else
-// of the record. The members `from_start`, `ended_at` and `claude_code`
+// on its last line keeps the four counts and the session's cost, and the
+// file holds nothing else of the record. The members `from_start`, `ended_at` and `claude_code`
 // are left out of a file that has none.
 func TestTotalInTheFile(t *testing.T) {
 	d, home := dirIn(t)
@@ -131,13 +131,13 @@ func TestTotalInTheFile(t *testing.T) {
 	file := string(data)
 	for _, part := range []string{
 		`"from_start":true`, `"ended_at":"2026-11-27T12:00:07Z"`,
-		`"claude_code":{"models":{"` + fable + `":{"input":24,"output":1082,"cache_read":483229,"cache_write":14469}}}`,
+		`"claude_code":{"models":{"` + fable + `":{"input":24,"output":1082,"cache_read":483229,"cache_write":14469}},"cost_usd":0.25}`,
 	} {
 		if !strings.Contains(file, part) {
 			t.Errorf("the file has no %s:\n%s", part, file)
 		}
 	}
-	for _, word := range []string{"cost", "Cost", "uration", "ephemeral", "Ephemeral"} {
+	for _, word := range []string{"costUSD", "Cost", "uration", "ephemeral", "Ephemeral"} {
 		if strings.Contains(strings.Replace(file, `"claude_code"`, "", 1), word) {
 			t.Errorf("the file holds %q:\n%s", word, file)
 		}

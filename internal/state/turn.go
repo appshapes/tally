@@ -63,7 +63,8 @@ func (s *Session) Read(transcript string, now time.Time) (leftOut []string, err 
 // Add adds one reading: the counts go to each work item the session is on,
 // in equal shares, or to "no work item" with nothing on. They are added
 // whether a turn is open or not. The files' states and the newest time
-// read are saved. The time that calls waited for a person is added to the
+// read are saved. The tokens by hour are added to the session's own, one
+// time, whatever it is on. The time that calls waited for a person is added to the
 // open turn's. With no turn open and a Stop's time kept, it moves that
 // time forward, so that a Stop that follows a turn-back does not count it.
 // With neither it is dropped.
@@ -82,7 +83,7 @@ func (s *Session) Add(res reader.Result) {
 	}
 	switch {
 	case res.Total != nil && !res.CallAfterTotal && s.FromStart:
-		s.ClaudeCode = &ClaudeCode{Models: res.Total}
+		s.ClaudeCode = &ClaudeCode{Models: res.Total, CostUSD: res.Cost}
 	case counted:
 		s.ClaudeCode = nil
 	}
@@ -93,6 +94,14 @@ func (s *Session) Add(res reader.Result) {
 			part.Add(shareCounts(counts, len(s.keys()), i))
 			sum.Models[model] = part
 		}
+	}
+	for hour, tokens := range res.Hours {
+		if s.Hours == nil {
+			s.Hours = map[string]reader.Total{}
+		}
+		sum := s.Hours[hour]
+		sum.Add(tokens)
+		s.Hours[hour] = sum
 	}
 	if res.Files != nil {
 		s.Files = res.Files

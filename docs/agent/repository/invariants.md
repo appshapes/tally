@@ -2,7 +2,8 @@
 
 The first seven are the owner's rules of 2026-11-27 ([ADR 0001](../../decisions/0001-keep-time-and-tokens-per-work-item-in-a-plugin-beside-brigade.md)).
 The words of the second are of [ADR 0007](../../decisions/0007-release-through-a-marketplace-that-pins-the-plugin-to-the-releases-commit.md),
-and the words of the seventh are of [ADR 0008](../../decisions/0008-say-in-the-rule-on-sharing-what-the-launcher-downloads.md).
+the words of the seventh are of [ADR 0008](../../decisions/0008-say-in-the-rule-on-sharing-what-the-launcher-downloads.md),
+and the sentence on clock hours in the fourth is of [ADR 0013](../../decisions/0013-write-a-usage-page-with-tokens-by-hour-and-claude-codes-own-cost.md).
 A change to any rule here is the owner's alone: [conventions.md](conventions.md) says who the owner is, and
 who it was on 2026-11-27.
 
@@ -16,7 +17,8 @@ who it was on 2026-11-27.
   fetch.
 - **A session can work on several work items at once.**
 - **It keeps numbers that are added to.** For each work item, the time spent and the tokens are sums. No start
-  time, no stop time and no span is kept. Idle time is not work: only the time of a turn counts.
+  time, no stop time and no span is kept. For each session, the tokens are also kept as sums by the clock hour
+  of the call's record, and these name no work item. Idle time is not work: only the time of a turn counts.
 - **It reads at the end of a turn**, never on a clock.
 - **No price table.** Tally reports tokens. It shows a cost only where the harness itself states one, and says
   whose figure it is.

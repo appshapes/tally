@@ -12,6 +12,9 @@
 // that it counted from the transcript stands after that record. It counts
 // nothing in another way for it.
 //
+// Every reading also gives the tokens of the calls it counted by the clock
+// hour of the call's record.
+//
 // In memory it holds one line, of at most MaxLineBytes, and of a record
 // only the small members it reads: the decoder passes over the rest.
 //
@@ -139,9 +142,10 @@ func addSaturating(a, b int64) int64 {
 	return math.MaxInt64
 }
 
-// Total is Claude Code's own count of one model's tokens for a session,
-// from a record of the type cost-state. CacheWrite is the record's
-// cacheCreationInputTokens alone: its ephemeral members are parts of it.
+// Total is a number of tokens of the four kinds: Claude Code's own count of
+// one model for a session, or Tally's sum of an hour. From a record of the
+// type cost-state, CacheWrite is cacheCreationInputTokens alone: its
+// ephemeral members are parts of it.
 type Total struct {
 	Input      int64 `json:"input"`
 	Output     int64 `json:"output"`
@@ -149,11 +153,34 @@ type Total struct {
 	CacheWrite int64 `json:"cache_write"`
 }
 
+// Add adds o to t. A sum that would overflow stays at the largest value.
+func (t *Total) Add(o Total) {
+	t.Input = addSaturating(t.Input, o.Input)
+	t.Output = addSaturating(t.Output, o.Output)
+	t.CacheRead = addSaturating(t.CacheRead, o.CacheRead)
+	t.CacheWrite = addSaturating(t.CacheWrite, o.CacheWrite)
+}
+
+// Tokens gives the counts as four kinds of token: the cache write is its
+// three kinds added.
+func (c Counts) Tokens() Total {
+	return Total{Input: c.Input, Output: c.Output, CacheRead: c.CacheRead,
+		CacheWrite: addSaturating(addSaturating(c.CacheWrite5m, c.CacheWrite1h), c.CacheWriteUnsplit)}
+}
+
+// HourLayout is how the key of an hour's sum is written: a clock hour in
+// UTC.
+const HourLayout = "2006-01-02T15"
+
 // Result is what one Read gives.
 type Result struct {
 	// Models has the counts of the calls read now, by model. It is empty,
 	// never nil, when no call was read.
 	Models map[string]Counts
+	// Hours has the tokens of the same calls by the clock hour of the
+	// record that each was counted from (HourLayout). A call whose record
+	// has no time is in none.
+	Hours map[string]Total
 	// Files has the state to save: every entry of the saved state, with
 	// the entries of the files read now replaced.
 	Files map[string]FileState
@@ -175,6 +202,10 @@ type Result struct {
 	// reading met in the transcript, by model. It is nil when the reading
 	// met none, and always nil for Read, which names no session.
 	Total map[string]Total
+	// Cost is the cost in US dollars that the same record states for the
+	// whole session. It is nil when the record states none, and when it
+	// says that it does not know the price of a model.
+	Cost *float64
 	// CallAfterTotal says that a call which this reading counted from the
 	// transcript stands on a line after that record's. The session then
 	// went on, and the total is older than the counts.
@@ -229,7 +260,7 @@ func ReadSession(transcript string, saved map[string]FileState, countedFrom time
 	if !utf8.ValidString(transcript) {
 		return Result{}, ErrPath
 	}
-	res := Result{Models: map[string]Counts{}, Files: make(map[string]FileState, len(saved)+1),
+	res := Result{Models: map[string]Counts{}, Hours: map[string]Total{}, Files: make(map[string]FileState, len(saved)+1),
 		countedFrom: countedFrom, counted: map[string]string{}, saved: saved, transcript: transcript, session: session}
 	for path, st := range saved {
 		res.Files[path] = FileState{Offset: st.Offset, LastIDs: append([]string(nil), st.LastIDs...), CallAt: st.CallAt}
@@ -356,7 +387,7 @@ func (res *Result) readFile(path string) error {
 	}
 	// The file is read into counts of its own, and they are added to the
 	// result only when the whole read went well.
-	fr := fileReader{models: map[string]Counts{}, st: st, path: path, res: res}
+	fr := fileReader{models: map[string]Counts{}, hours: map[string]Total{}, st: st, path: path, res: res}
 	if path == res.transcript {
 		fr.session = res.session
 	}
@@ -364,7 +395,7 @@ func (res *Result) readFile(path string) error {
 		return ErrUnreadable
 	}
 	if fr.total != nil {
-		res.Total, res.CallAfterTotal = fr.total, fr.callAfterTotal
+		res.Total, res.Cost, res.CallAfterTotal = fr.total, fr.cost, fr.callAfterTotal
 	}
 	for _, id := range fr.countedIDs {
 		res.counted[id] = path
@@ -374,6 +405,11 @@ func (res *Result) readFile(path string) error {
 		sum := res.Models[model]
 		sum.Add(counts)
 		res.Models[model] = sum
+	}
+	for hour, tokens := range fr.hours {
+		sum := res.Hours[hour]
+		sum.Add(tokens)
+		res.Hours[hour] = sum
 	}
 	if fr.lastRecord.After(res.LastRecord) {
 		res.LastRecord = fr.lastRecord
@@ -386,6 +422,7 @@ func (res *Result) readFile(path string) error {
 // far: the counts by model, the file's new state and the newest timestamp.
 type fileReader struct {
 	models     map[string]Counts
+	hours      map[string]Total
 	st         FileState
 	lastRecord time.Time
 	waited     time.Duration
@@ -395,10 +432,12 @@ type fileReader struct {
 	res  *Result
 	// session is the session's id when the file is the transcript and the
 	// reading is for a session, and empty for every other file. total is
-	// the newest record of Claude Code's own total read so far, and
-	// callAfterTotal says that a call was counted after it.
+	// the newest record of Claude Code's own total read so far, cost is
+	// what it states, and callAfterTotal says that a call was counted after
+	// it.
 	session        string
 	total          map[string]Total
+	cost           *float64
 	callAfterTotal bool
 }
 
@@ -514,9 +553,11 @@ func (m member) count() (n int64, present, ok bool) {
 type record struct {
 	Type      member `json:"type"`
 	Timestamp member `json:"timestamp"`
-	// The two members of a record of Claude Code's own total.
-	SessionID  member `json:"sessionId"`
-	ModelUsage member `json:"modelUsage"`
+	// The members of a record of Claude Code's own total.
+	SessionID           member `json:"sessionId"`
+	ModelUsage          member `json:"modelUsage"`
+	TotalCostUSD        member `json:"totalCostUSD"`
+	HasUnknownModelCost member `json:"hasUnknownModelCost"`
 	// The two members of a tool's result that say a person answered.
 	PermissionDecision  member `json:"permissionDecision"`
 	ToolDenialBeforeRun member `json:"toolDenialBeforeRun"`
@@ -594,7 +635,7 @@ func (fr *fileReader) apply(line []byte) {
 			return
 		}
 		if total, ok := modelTotals(rec.ModelUsage); ok {
-			fr.total, fr.callAfterTotal = total, false
+			fr.total, fr.cost, fr.callAfterTotal = total, rec.cost(), false
 		}
 		return
 	default:
@@ -631,6 +672,24 @@ func (fr *fileReader) apply(line []byte) {
 	sum := fr.models[model]
 	sum.Add(call)
 	fr.models[model] = sum
+	if dated {
+		key := at.UTC().Format(HourLayout)
+		hour := fr.hours[key]
+		hour.Add(call.Tokens())
+		fr.hours[key] = hour
+	}
+}
+
+// cost gives the cost that a record of Claude Code's own total states: a
+// number of 0 or more. A record that does not know the price of a model
+// states a cost that is too low, so it gives none.
+func (rec *record) cost() *float64 {
+	var usd float64
+	v := rec.TotalCostUSD.v
+	if len(v) == 0 || v.Kind() != '0' || json.Unmarshal(v, &usd) != nil || usd < 0 || string(rec.HasUnknownModelCost.v) == "true" {
+		return nil
+	}
+	return &usd
 }
 
 // modelTotals gives the totals of a record's modelUsage, by model. ok is

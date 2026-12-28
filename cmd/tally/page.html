@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tally: the tokens of this machine</title>
+<style>
+body { max-width: 60rem; margin: 2rem auto; padding: 0 1rem; background: #fff; color: #1f1f1f; font: 16px/1.5 system-ui, sans-serif; }
+h1 { font-size: 1.6rem; margin: 0; }
+h2 { font-size: 1.15rem; margin: 2.5rem 0 .5rem; }
+p { margin: .5rem 0; max-width: 45rem; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: .3rem .6rem; border-bottom: 1px solid #e4e4e4; text-align: right; font-weight: normal; white-space: nowrap; }
+thead th { color: #5c5c5c; font-size: .85rem; }
+th:first-child { text-align: left; }
+#totals td, #totals th { text-align: right; }
+#totals td, .cost { font-size: 1.4rem; }
+th.bar { text-align: left; }
+.bar { width: 35%; min-width: 6rem; }
+svg { display: block; width: 100%; height: .7rem; }
+rect { fill: #257de0; }
+</style>
+</head>
+<body>
+<h1>Tally: the tokens of this machine</h1>
+<p>Made on {{.Made}}. The page shows what Tally counted on this machine up to that time.</p>
+
+<h2>All tokens</h2>
+<div class="scroll"><table id="totals">
+<thead><tr><th scope="col">calls</th>{{template "kinds"}}</tr></thead>
+<tbody><tr><td>{{n .Calls}}</td>{{template "tokens" .Tokens}}</tr></tbody>
+</table></div>
+
+<h2>By model</h2>
+<div class="scroll"><table id="models">
+<thead><tr><th scope="col">model</th><th scope="col">calls</th>{{template "kinds"}}<th scope="col">share</th></tr></thead>
+<tbody>{{range .Models}}
+<tr><th scope="row">{{.Name}}</th><td>{{n .Calls}}</td>{{template "tokens" .Tokens}}<td>{{.Share}}</td></tr>{{end}}
+</tbody>
+</table></div>
+<p>A share is of all tokens: input, output, cache read and cache write added.</p>
+
+<h2>Claude Code's own cost</h2>
+{{if .WithCost}}<p><span class="cost">{{.Cost}}</span> in US dollars, of {{.WithCost}}. {{.WithoutCost}} no cost.</p>
+<p>The figure is Claude Code's and not Tally's. It is for whole sessions and for no work item. It includes calls that Tally does not count.</p>
+{{else}}<p>No session has a cost. Claude Code states one when a session ends.</p>
+{{end}}
+<h2>The last 24 hours</h2>
+{{template "lines" .Hours}}
+
+<h2>The last 30 days</h2>
+{{template "lines" .Days}}
+<p>A bar is all tokens of its line: input, output, cache read and cache write added. The longest bar is the largest line of its table.</p>
+{{if gt .NoHour 0}}<p>{{n .NoHour}} tokens are in the totals and in no hour. They were counted before Tally kept hours, by an older Tally, or from a record with no time.</p>
+{{end}}
+<p>{{.LastLine}}</p>
+</body>
+</html>
+
+{{define "kinds"}}<th scope="col">input</th><th scope="col">output</th><th scope="col">cache read</th><th scope="col">cache write</th>{{end}}
+
+{{define "tokens"}}<td>{{n .Input}}</td><td>{{n .Output}}</td><td>{{n .CacheRead}}</td><td>{{n .CacheWrite}}</td>{{end}}
+
+{{define "lines"}}<div class="scroll"><table id="{{.ID}}">
+<thead><tr><th scope="col">{{.Unit}}</th><th scope="col" class="bar">all tokens</th>{{template "kinds"}}</tr></thead>
+<tbody>{{range .Lines}}
+<tr><th scope="row">{{.Name}}</th><td class="bar"><svg viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="{{n .All}}"><rect width="{{.Bar}}" height="10"/></svg></td>{{template "tokens" .Tokens}}</tr>{{end}}
+</tbody>
+</table></div>{{end}}

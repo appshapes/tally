@@ -57,9 +57,9 @@ var (
 	ErrNotPrivate = errors.New("a symbolic link or a file is in the place of Tally's own")
 	// ErrNotASession: the file is no session file of this build: no JSON,
 	// another "v", another session than its name, a negative number in
-	// its sums or in Claude Code's total, a sum under a key that is no
-	// work item's number, an entry of `on` whose number is not over 0, or
-	// over the cap.
+	// its sums, its hours or in Claude Code's total, a sum under a key that
+	// is no work item's number, an hour that is none, an entry of `on`
+	// whose number is not over 0, or over the cap.
 	ErrNotASession = errors.New("not a session file of this version")
 	// ErrLocked: another process held the session's lock for LockWait.
 	ErrLocked = errors.New("timed out waiting for the session's lock")
@@ -163,16 +163,23 @@ type Session struct {
 	// Sums has what was added to each work item, by its number. The key ""
 	// is "no work item".
 	Sums map[string]*Sum `json:"sums"`
+	// Hours has the tokens of the same calls by the clock hour, in UTC, of
+	// the record that each was counted from (reader.HourLayout). They are
+	// the session's and name no work item. A file from before Tally kept
+	// them has none, and its earlier calls stay in no hour.
+	Hours map[string]reader.Total `json:"hours,omitempty"`
 	// ClaudeCode is Claude Code's own total for the session, from the
 	// newest record of it that a reading met. It is nil when there is none.
 	ClaudeCode *ClaudeCode `json:"claude_code,omitzero"`
 }
 
 // ClaudeCode is what Claude Code itself counted for a whole session, by
-// model. Nothing else of its record is kept: no cost, no duration, no
-// line count.
+// model, and the cost it states for it. Nothing else of its record is kept:
+// no duration, no line count.
 type ClaudeCode struct {
 	Models map[string]reader.Total `json:"models"`
+	// CostUSD is nil when the record states no whole cost.
+	CostUSD *float64 `json:"cost_usd,omitzero"`
 }
 
 // Dir is Tally's data directory.
@@ -399,7 +406,16 @@ func readSession(path string) (*Session, error) {
 			}
 		}
 	}
+	for hour, t := range s.Hours {
+		if at, err := time.Parse(reader.HourLayout, hour); err != nil || at.Format(reader.HourLayout) != hour ||
+			t.Input < 0 || t.Output < 0 || t.CacheRead < 0 || t.CacheWrite < 0 {
+			return nil, ErrNotASession
+		}
+	}
 	if s.ClaudeCode != nil {
+		if s.ClaudeCode.CostUSD != nil && *s.ClaudeCode.CostUSD < 0 {
+			return nil, ErrNotASession
+		}
 		for _, t := range s.ClaudeCode.Models {
 			if t.Input < 0 || t.Output < 0 || t.CacheRead < 0 || t.CacheWrite < 0 {
 				return nil, ErrNotASession
@@ -417,10 +433,21 @@ func readSession(path string) (*Session, error) {
 	return &s, nil
 }
 
-// writeSession writes a session file whole and atomically, with mode 0600:
-// a temporary file in the same directory, the write, a sync, a rename over
-// the file, and a sync of the directory. A reader never sees a part of it,
-// and a symbolic link in the file's place is replaced, not followed.
+// WritePage writes the usage page, `report.html` in Tally's directory, as a
+// session's file is written, and gives its path. It makes the directory
+// when it is not there.
+func (d Dir) WritePage(page []byte) (path string, err error) {
+	if err := d.ensure(); err != nil {
+		return "", err
+	}
+	path = filepath.Join(d.root, "report.html")
+	if err := writePrivate(path, page); err != nil {
+		return "", fmt.Errorf("write the page: %w", err)
+	}
+	return path, nil
+}
+
+// writeSession writes a session's file.
 func writeSession(path string, s *Session) error {
 	if s.Files == nil {
 		s.Files = map[string]reader.FileState{}
@@ -438,33 +465,44 @@ func writeSession(path string, s *Session) error {
 	if len(data)+1 > MaxFileBytes {
 		return errors.New("the session file would be over its cap")
 	}
+	if err := writePrivate(path, append(data, '\n')); err != nil {
+		return fmt.Errorf("write a session file: %w", err)
+	}
+	return nil
+}
+
+// writePrivate writes a file whole and atomically, with mode 0600: a
+// temporary file in the same directory, the write, a sync, a rename over
+// the file, and a sync of the directory. A reader never sees a part of it,
+// and a symbolic link in the file's place is replaced, not followed.
+func writePrivate(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-")
 	if err != nil {
-		return fmt.Errorf("write a session file: %w", bare(err))
+		return bare(err)
 	}
 	tmp := f.Name()
 	fail := func(err error) error {
 		_ = f.Close()
 		_ = os.Remove(tmp)
-		return fmt.Errorf("write a session file: %w", err)
+		return bare(err)
 	}
 	if err := f.Chmod(0o600); err != nil {
-		return fail(bare(err))
+		return fail(err)
 	}
-	if _, err := f.Write(append(data, '\n')); err != nil {
-		return fail(bare(err))
+	if _, err := f.Write(data); err != nil {
+		return fail(err)
 	}
 	if err := f.Sync(); err != nil {
-		return fail(bare(err))
+		return fail(err)
 	}
 	if err := f.Close(); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("write a session file: %w", bare(err))
+		return bare(err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
-		return fmt.Errorf("write a session file: %w", bare(err))
+		return bare(err)
 	}
 	if d, err := os.Open(dir); err == nil {
 		_ = d.Sync()

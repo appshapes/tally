@@ -746,7 +746,7 @@ item 541) and the facts of experiment E4:
       `{"models": {"<model>": {"input": ..., "output": ..., "cache_read": ..., "cache_write": ...}}}`. For
       each model of a record's `modelUsage` they are `inputTokens`, `outputTokens`, `cacheReadInputTokens`
       and `cacheCreationInputTokens`. Nothing else of a record is kept: no cost, no duration, no line
-      count.
+      count. (From step 16 on the cost of the whole session is kept too: point 48.)
     - **Which record.** A line of the transcript itself, never of a subagent's file, with the `type`
       `cost-state`, a `sessionId` that is the session's own id, and a `modelUsage` that is an object. A
       record of which one of the four counts of one model is not there, or is no whole number of 0 or
@@ -1088,6 +1088,70 @@ Settled on 2026-11-28 for step 13, with the owner's rulings on work item 540 (hi
     - **Not in it**, by the proposal the owner ruled on: the days a work item was in each list, and the
       date it was closed. Brigade gives them only as sentences, and Tally reads no fact out of a sentence.
 
+Settled on 2026-12-28 for step 16, with Frank's rulings of that day on work item 545 (section 8, point 15):
+
+48. **The usage page.** `tally report --page` writes one HTML file that shows this machine's token totals, its
+    models, Claude Code's own cost, and the tokens by hour and by day. Only Tally changes.
+    - **The sums by hour.** A session's file gets a member `hours`, left out when it is empty:
+      `{"2026-12-28T21": {"input": ..., "output": ..., "cache_read": ..., "cache_write": ...}}`. The key is a
+      clock hour in UTC. The cache write is the three kinds of it added. An hour sum is the session's: it names
+      no work item and no model, and it has no seconds.
+    - **Which hour.** The hour of the `timestamp` of the record that the reader counts the call from. It is never
+      the hour of the hook: one turn can last over several hours, and the late reading of point 46 can come days
+      later. A call whose record has no `timestamp` that parses is counted as before, and is in no hour. A file
+      whose reading fails gives no hours, as it gives no counts.
+    - **What is refused.** A session file is no session file (`ErrNotASession`) when a key of `hours` is not
+      written as above, or when a count in it is negative.
+    - **The cost.** The member `claude_code` of point 46 gets `cost_usd`: the record's `totalCostUSD`. It is kept
+      and taken away together with the total. The cost of each model is not kept.
+    - **When a session has no cost.** `cost_usd` is left out when `totalCostUSD` is not there, is no number, or
+      is below 0. It is also left out when the record's `hasUnknownModelCost` is `true`. Assumption, from the
+      name of the member: Claude Code then has no price for a model, and its figure is too low. No record with
+      `true` was seen. With any other value, or without the member, the cost is kept. In each case the tokens of
+      the record are kept as before. A cost of 0 is a cost. In a session file, a `cost_usd` below 0 makes it no
+      session file.
+    - **Nothing is filled in for the time before.** A session file from before this step has sums and no hours,
+      and a kept total and no cost. No transcript is read a second time for them.
+    - **The command.** `tally report --page` goes with no number, no `--by` and no `--json`: with one of them it
+      prints the usage and exits 2. It needs no session and does not call `brigade`. It does the late reading
+      of point 46 first, as each form of `tally report` does.
+    - **The file** is `report.html` in Tally's directory, mode 0600. It is written as a session's file is: whole,
+      atomically, and with no symlink followed. Each run replaces it. The command prints its path and nothing
+      else. When Tally's directory is not there, the command makes it, and the page shows zeros.
+    - **What is on the page**, in this order:
+      1. When it was made, in the machine's time zone, and that it shows this machine's counts.
+      2. The totals: calls, input, output, cache read, cache write. They are the rows of `tally report` added.
+      3. A table by model, in the order of `tally report --by model`: the same five numbers, and the model's
+         share. The share is of all tokens, the four kinds added, in percent with one decimal. With no tokens
+         at all a share is 0.0%.
+      4. Claude Code's own cost, in a block of its own: the kept costs added, in US dollars with two decimals,
+         with the number of sessions that have one and the number that have none. The block says three things:
+         the figure is Claude Code's and not Tally's; it is for whole sessions and for no work item; and it
+         includes calls that Tally does not count. When no session has a cost, the block says so and shows no
+         figure.
+      5. The last 24 hours: one line for each clock hour, the hour of the command and the 23 before it. A line
+         has a bar for all its tokens, and the four numbers. The longest bar is the table's largest line.
+      6. The last 30 days: the same, one line for each calendar day, today and the 29 before it. The number 30
+         is fixed.
+      7. How many tokens are in no hour, when there are any: the totals less every hour sum, also the sums that
+         are older than 30 days. The page says that these tokens were counted before Tally kept hours, by an
+         older Tally, or from a record with no time.
+      8. The last line of `tally report`.
+    - **Hours and days are the machine's.** The page shows an hour of the file in the machine's time zone. An
+      hour sum belongs to the day in which its hour starts. Limit: where the time zone is not whole hours from
+      UTC, a line begins at, for example, 14:30, and up to one hour of a day can be in the day beside it.
+    - **What the page loads.** Nothing. It has no script, and its style is in one `<style>` element. A
+      `Content-Security-Policy` in the file permits inline style and nothing else. A bar is an SVG `rect` with a
+      `width` attribute. The program still has no network code. A model's name is printed cleaned, as in
+      point 46, and escaped by `html/template`: the name comes from a transcript.
+    - **What stays as it is, byte for byte**: what `tally`, `tally report` and each `--by` and `--json` of them
+      print. So neither the hours nor the cost are in `tally report --json`.
+    - **An older Tally on the same files.** A Tally from before this step passes over the two new members, and
+      drops them when it writes the file. The counts stay right. The page then shows those tokens as in no hour,
+      and that session as one with no cost.
+    - **Not in it**: a cost for each model, a table of work items, hours by model, an option for the number of
+      days, and a browser that the command opens. Each needs the owner's word.
+
 ### The commands
 
 - `tally on <number>...`: adds each number to `on`. If `brigade` is on PATH, it first runs
@@ -1099,6 +1163,7 @@ Settled on 2026-11-28 for step 13, with the owner's rulings on work item 540 (hi
 - `tally report [<number>] [--json]`: adds up every session file on this machine and prints each work item's
   time and tokens, by model. From Step 11 on a line is a row: a number and an id (point 33).
 - `tally report --by roadmap|tag|model [--json]`, from Step 12 on: the same rows in groups (point 34).
+- `tally report --page`, from Step 16 on: writes the usage page and prints its path (point 48).
 - `tally hook <event>`: for the hooks.
 
 A command finds its session in `CLAUDE_CODE_SESSION_ID`. With that variable unset it prints
@@ -2846,6 +2911,84 @@ program.
 **Stop and ask if** a change would alter a rule of `invariants.md`, would change a file under `plugin/` or
 the program, or would rewrite a text that records what was ruled before this step.
 
+### Step 16. The usage page (work item 545)
+
+Frank's word of 2026-12-28 (section 8, point 15). The build starts after Frank has read this text, point 48 and
+the words below.
+
+**Do**
+
+1. `internal/reader`: a reading also gives the sums by hour and the cost, as point 48 says. It counts nothing in
+   another way than before.
+2. `internal/state`: the members `hours` and `cost_usd`, and the write of the page's file with the code that
+   writes a session's file.
+3. `cmd/tally`: `tally report --page`, the page, and its line in the usage text.
+4. `docs/agent/repository/invariants.md`. In the bullet "It keeps numbers that are added to", after the sentence
+   that ends "no span is kept.", comes this one, word for word: "For each session, the tokens are also kept as
+   sums by the clock hour of the call's record, and these name no work item." The sentence at the top of the file
+   that names the words of the second and the seventh ends, word for word: "the words of the seventh are of ADR
+   0008, and the sentence on clock hours in the fourth is of ADR 0013." The names are links, and the "and" before
+   "the words of the seventh" goes. No other word of that file changes.
+5. ADR 0013, for point 48, with its line in the index. It supersedes ADR 0006 in part (that no cost is kept, and
+   that a report makes no directory), and the Status line of ADR 0006 says so.
+6. The README, the changelog and the plugin's skill: what the command does, where the file is, and that the cost
+   is Claude Code's.
+7. The project's page on the board. Before the build, Frank is asked for new words for R19 (its text says of a
+   cost "None is shown today.") and for the entry of "out of scope" that names this page and the dollars of
+   Claude Code's record as not built, and whether the page is a new requirement. The answer is written on the
+   board.
+8. The two earlier tests that hold that a session file has no cost, `TestSessionEndKeepsTheTotal` in
+   `cmd/tally/total_test.go` and `TestTotalInTheFile` in `internal/state/total_test.go`, expect `cost_usd`.
+
+**Done when** `make check` passes with a test for each line below, and the live lines hold.
+
+- A reading of calls at 21:59:59 and 22:00:00 UTC gives two hours, each with its own call. A `timestamp` with
+  another offset goes into its UTC hour. A call with no `timestamp` is counted and is in no hour.
+- A message with several records, and a message that a fork's file repeats, is in one hour one time.
+- For a session with two work items on, the hour sums added are the tokens of its sums added.
+- A late reading puts its calls into the hours of their records, not into the hour of the report.
+- The cost: a record's `totalCostUSD` is kept, 0 too. Not there, a text, below 0, or `hasUnknownModelCost` `true`:
+  no `cost_usd`, and the four counts of each model are kept. A reading that takes the total away takes the cost
+  with it. A session that is not from the start has none.
+- A session file with a key of `hours` that is no hour, with a negative count there, or with a negative
+  `cost_usd`, is left out as no session file. A file from before this step is read as it was.
+- `--page` with a number, with `--by`, with `--json`, or without `report`: exit 2, and no file.
+- `tally report --page` with no session variable, and with a `brigade` on the PATH that fails the test when it is
+  called: stdout is the path and a line feed. An ended session whose transcript has grown is read first.
+- The page has the three statements of the cost block, the last line of `tally report`, and the policy.
+- The file has mode 0600. A symbolic link in its place is replaced, and the link's target is unchanged. With no
+  Tally directory, the command makes it with mode 0700 and writes a page of zeros.
+- The page's totals and its table are the numbers of `tally report --json`, added by the test. The shares of an
+  example are held as text.
+- Hours and days, with a fixed clock and a fixed time zone: the first and the last line of each table, an hour
+  that is 24 hours old and is not in the first table, a day that is 30 days old and is not in the second, a time
+  zone at UTC+5:30, and 30 days that have a change of the clock in them.
+- The page names the tokens in no hour, and has no such line when there are none. An hour sum that is 31 days old
+  is not among them.
+- The cost block with two sessions that have a cost and one that has none, and with no cost at all.
+- A model with the name `<script>alert(1)</script>` is text on the page, and a control character in a name is not
+  there. The page has no script element and no address that a browser loads.
+- `tally`, `tally report`, and each `--by` and `--json` of them print what they printed before, byte for byte, for
+  session files that have the two new members.
+- `go list -deps ./cmd/tally` has no line that is `net` or `net/http`. (`html/template` brings `net/url` and
+  `net/netip`, which open no connection.)
+- `invariants.md` has the new words, word for word, and differs from the commit before in nothing else.
+- Live, headless, with the built plugin and a Tally directory of the check's own: a session of two turns that has
+  a work item on. After its end, the page's totals and its table are those of `tally report --json`, and its hours
+  are those of the transcript's timestamps. The file's `cost_usd` is the `totalCostUSD` of the transcript's newest
+  record, and the page shows it with two decimals.
+- Live, what E4 did not measure of the cost: the session resumed for one turn, and a session after `/clear`. The
+  resumed session's record has a cost that is not lower than before, and the record after `/clear` starts at
+  nothing. So no cost is added two times.
+- Live: the page is opened in a browser and looked at. The browser asks for no other address.
+
+**Stop and ask if** a record of Claude Code has a `totalCostUSD` or a `hasUnknownModelCost` of another kind than
+point 48 says; or a cost goes over a `/clear`; or an earlier test fails, other than the two that line 8 names; or
+a rule needs other words than those above; or anything asks for a change in Brigade.
+
+**Built on 2026-12-28** by Frank's session `frank-tally-worker`. The live checks are
+`scripts/experiments/step-16-live-checks/live.py`, and what they measured of the cost is in ADR 0013.
+
 ## 6. What to carry over from Brigade's removed build
 
 The build is in `appshapes/brigade` at commit 57b659c8. Read a file with `git show 57b659c8:<path>` in a
@@ -2899,7 +3042,7 @@ have no word.
      last hook, so a report reads an ended session once more. Section 4, point 46; Steps 9a and 9b of
      section 5. Only Tally changes: the owner agreed on that condition. Both steps are built and
      reviewed (2026-11-28): work item 541 is done.
-   - The record's cost in US dollars, and the status line's, have no word.
+   - The record's cost in US dollars, for a whole session: step 16. The status line's cost has no word.
 10. **Work-item changes inside a part that a `Stop` hook turned back** (section 4, point 28): keep the parts
     and their sets until a `Stop` with `stop_hook_active` confirms them, and add them then. No word.
 11. **A sum keeps its work item's id** (work item 540; section 4, points 32 and 33; Step 11 of section 5). A
@@ -2922,10 +3065,13 @@ have no word.
 15. **Frank is the owner of Tally** (work item 665; Step 15 of section 5; ADR 0010). Rjae's word of
     2026-12-27 (section 8, point 13): what the rules keep for the owner is Frank's to decide. Built on
     2026-12-27.
+16. **The usage page** (work item 545; section 4, point 48; Step 16 of section 5; ADR 0013). Frank's word of
+    2026-12-28 (section 8, point 15): a local HTML file with the token totals, the models, Claude Code's own
+    cost, and the tokens by hour and by day.
 
 ## 8. The owner's to decide
 
-**Ruled on 2026-11-28, points 9 to 11 on 2026-11-30, and points 12 and 13 on 2026-12-27.** Each of the
+**Ruled on 2026-11-28, points 9 to 11 on 2026-11-30, points 12 to 14 on 2026-12-27, and point 15 on 2026-12-28.** Each of the
 points 0 to 7 was put to the owner by itself, in the conversation of his session
 `reviewer-session-usage-rjae`; the points 8 to 11
 say where their answers were given. The question and the option he
@@ -3088,6 +3234,21 @@ a later step of Tally (step 8); and this session goes on as the reviewing sessio
     Brigade). Whoever cuts a release adds the next one to the board, and a landing puts its work item into it.
     The word: "Yes, do it now (Recommended)". Not chosen: later, and not for Tally. It is ADR 0012, and no step
     of this plan.
+15. **The usage page.** **Ruled on 2026-12-28 by Frank**, in the question dialog of the session that works on
+    545. Each question, with the options, is a decision on work item 545.
+    - A token sum for each clock hour is permitted, with one sentence more in the rule "It keeps numbers that
+      are added to": "Yes, for each hour (Recommended)" (decision b48ec4ad). Not chosen: for each day only, and
+      no such sum.
+    - Tally keeps Claude Code's own cost and shows it on the page: "Yes, keep and show it (Recommended)"
+      (decision 4320e68b). Not chosen: tokens only.
+    - The page is a local HTML file, and the command prints its path: "Local HTML file (Recommended)" (decision
+      24063c05). Not chosen: that the command also opens the browser, and the terminal only.
+    - The session that works on 545 writes the step, an agent reviews it, and Frank reads it before the build:
+      "This session (Recommended)" (decision cd88a792).
+    - After Frank had the step: "Yes, build it (Recommended)", with the sentence of the rule that the step
+      quotes. A cost that Claude Code marks with `hasUnknownModelCost` is left out: "Leave the cost out
+      (Recommended)". And the project's page on the board gets three changes when the work lands: "Yes, all
+      three (Recommended)" (decision 20efe7be, which has them and what was not chosen).
 
 No point of this section waits for the owner, and none waits for the reviewing session. The first release is
 work item 660, under roadmap item 657. The repository is public, as Rjae told Frank on 2026-12-27. Rjae's

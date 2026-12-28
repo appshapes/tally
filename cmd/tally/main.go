@@ -6,6 +6,7 @@
 //	tally                   what this session works on, and what it has added to each
 //	tally report            every work item this machine has added to: time and tokens
 //	tally report --by tag   the same, in groups: by roadmap item, by tag or by model
+//	tally report --page     the usage page, a file for the browser
 //
 // A machine can hold the boards of two teams, and both can have one number:
 // the report adds by number and by the work item's id on its board.
@@ -49,6 +50,7 @@ const usage = `usage:
   tally [--json]                what this session works on, and what it has added to each
   tally report [<number>] [--json]   every work item this machine has added to
   tally report --by roadmap|tag|model [--json]   the same, in groups
+  tally report --page           writes a page for the browser and prints its path
   tally version                 the version of this build
 `
 
@@ -87,13 +89,15 @@ func run(args []string, env func(string) string, stdin io.Reader, stdout, stderr
 	if len(args) > 0 && args[0] == "hook" {
 		return a.hook(args[1:])
 	}
-	asJSON := false
+	asJSON, page := false, false
 	by, hasBy := "", false
 	var words []string
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
 		case arg == "--json":
 			asJSON = true
+		case arg == "--page":
+			page = true
 		case arg == "--by":
 			// `--by` takes the next argument as its word, and comes one time.
 			if hasBy || i+1 == len(args) {
@@ -106,6 +110,13 @@ func run(args []string, env func(string) string, stdin io.Reader, stdout, stderr
 		default:
 			words = append(words, arg)
 		}
+	}
+	if page {
+		// It goes with `report` alone, with nothing beside it.
+		if hasBy || asJSON || len(words) != 1 || words[0] != "report" {
+			return a.usage()
+		}
+		return a.page()
 	}
 	if hasBy {
 		// It goes with `report` alone, with no number, and its word is one of three.

@@ -602,14 +602,7 @@ func workItems(n int) string {
 // rows added. It asks Brigade nothing, and it prints no time: seconds are
 // kept for a work item, not for a model.
 func (a app) reportByModel(rows []state.Row, asJSON bool) int {
-	models := map[string]reader.Counts{}
-	for _, row := range rows {
-		for model, counts := range row.Models {
-			part := models[model]
-			part.Add(counts)
-			models[model] = part
-		}
-	}
+	models := modelsOf(rows)
 	if asJSON {
 		return a.printJSON(struct {
 			By     string                   `json:"by"`
@@ -621,6 +614,19 @@ func (a app) reportByModel(rows []state.Row, asJSON bool) int {
 	a.printModels(models)
 	fmt.Fprintln(a.stdout, lastLine)
 	return exitOK
+}
+
+// modelsOf adds the counts of the rows by model.
+func modelsOf(rows []state.Row) map[string]reader.Counts {
+	models := map[string]reader.Counts{}
+	for _, row := range rows {
+		for model, counts := range row.Models {
+			part := models[model]
+			part.Add(counts)
+			models[model] = part
+		}
+	}
+	return models
 }
 
 // byWords are the words that `--by` takes.

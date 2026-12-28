@@ -48,8 +48,8 @@ func plus(a, b int64) int64 {
 
 func addTotal(to map[string]reader.Total, model string, t reader.Total) {
 	sum := to[model]
-	to[model] = reader.Total{Input: plus(sum.Input, t.Input), Output: plus(sum.Output, t.Output),
-		CacheRead: plus(sum.CacheRead, t.CacheRead), CacheWrite: plus(sum.CacheWrite, t.CacheWrite)}
+	sum.Add(t)
+	to[model] = sum
 }
 
 // ownTotals adds up Claude Code's own totals over the session files, and
@@ -70,9 +70,7 @@ func ownTotals(sessions []*state.Session) ownTotal {
 				continue
 			}
 			for model, c := range sum.Models {
-				// The cache write is the three kinds of it added.
-				addTotal(t.Counted, model, reader.Total{Input: c.Input, Output: c.Output, CacheRead: c.CacheRead,
-					CacheWrite: plus(plus(c.CacheWrite5m, c.CacheWrite1h), c.CacheWriteUnsplit)})
+				addTotal(t.Counted, model, c.Tokens())
 			}
 		}
 	}
