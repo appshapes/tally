@@ -5,9 +5,14 @@ A section opens with who must act: what each of the three has to do when the rel
 
 ## [Unreleased]
 
+Nothing yet.
+
+## [0.1.1] - 2026-12-28
+
 **Who must act**
 
-- **Team Member:** nothing.
+- **Team Member:** nothing. A member who wants the update runs `claude plugin marketplace update tally`, then
+  `claude plugin update tally@tally`, and starts a new session.
 - **Team Admin:** nothing.
 - **Project Owner:** nothing.
 
