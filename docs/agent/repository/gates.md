@@ -111,8 +111,9 @@
     `brigade release publish Tally <v> --published <YYYY-MM-DD>`.
   - *Never run this step to try it.* Its first real run was for the release 0.1.0, on 2026-12-27, and each
     command of the block above did what this bullet says. The lines for the release to come are newer (work
-    item 697): `release add` and `work-item release` ran for 0.1.1 on that day, and `rename`, `--not` and the
-    two lines after `publish` had no run in a release yet. Where a later run shows it wrong, correct it.
+    item 697): in the step of 0.1.1, on 2026-12-28, `release add <next>` had its first run in a release.
+    `rename`, `--not` and the line that puts a work item into `<next>` were not needed, and had no run in a
+    release yet. Where a later run shows it wrong, correct it.
 - **The marketplace file**, `.claude-plugin/marketplace.json`, names the commit of the last release: a
   member's install takes the plugin's files from that commit (ADR 0007). Never write it by hand: only the
   release's last step writes it, with `scripts/marketplace.sh`. `make checksums-check` holds it to that
